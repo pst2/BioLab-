@@ -10,11 +10,10 @@ import { Sidebar } from "@/components/biolab/Sidebar";
 import { DashboardPanel } from "@/components/biolab/DashboardPanel";
 import { GeneSearchPanel } from "@/components/biolab/GeneSearchPanel";
 import { SequenceAnalysisPanel } from "@/components/biolab/SequenceAnalysisPanel";
-import { ApiExplorerPanel } from "@/components/biolab/ApiExplorerPanel";
 import { PubMedPanel } from "@/components/biolab/PubMedPanel";
 import { SettingsPanel } from "@/components/biolab/SettingsPanel";
 
-type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "api" | "settings";
+type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "settings";
 type StatusState = "idle" | "checking" | "online" | "offline";
 
 export default function BioLabDashboard() {
@@ -36,7 +35,7 @@ export default function BioLabDashboard() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab") as ActiveTab | null;
-      if (tabParam && ["dashboard", "search", "sequence", "pubmed", "api", "settings"].includes(tabParam)) {
+      if (tabParam && ["dashboard", "search", "sequence", "pubmed", "settings"].includes(tabParam)) {
         setActiveTab(tabParam);
       }
       const subtabParam = params.get("subtab");
@@ -135,8 +134,6 @@ export default function BioLabDashboard() {
                   ? t("tab.sequence")
                   : activeTab === "pubmed"
                   ? t("tab.pubmed")
-                  : activeTab === "api"
-                  ? t("tab.api")
                   : t("tab.settings")}
               </span>
             </div>
@@ -204,8 +201,6 @@ export default function BioLabDashboard() {
             {activeTab === "sequence" && <SequenceAnalysisPanel t={t} initialSubTab={initialSubTab} />}
 
             {activeTab === "pubmed" && <PubMedPanel t={t} />}
-
-            {activeTab === "api" && <ApiExplorerPanel t={t} />}
 
             {activeTab === "settings" && <SettingsPanel health={health} t={t} />}
           </div>

@@ -14,13 +14,12 @@ import {
   LayoutDashboard,
   Search,
   Settings,
-  Terminal,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { LanguageToggle, ThemeToggle, Translate } from "@/lib/i18n";
 
-type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "api" | "settings";
+type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "settings";
 type StatusState = "idle" | "checking" | "online" | "offline";
 
 interface SidebarProps {
@@ -133,13 +132,6 @@ export function Sidebar({
             active={activeTab === "pubmed"}
             collapsed={collapsed}
             onClick={() => setActiveTab("pubmed")}
-          />
-          <NavItem
-            icon={Terminal}
-            label={t("tab.api")}
-            active={activeTab === "api"}
-            collapsed={collapsed}
-            onClick={() => setActiveTab("api")}
           />
           <NavItem
             icon={Settings}

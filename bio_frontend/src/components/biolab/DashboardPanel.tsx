@@ -20,7 +20,7 @@ import { Translate, useLanguage } from "@/lib/i18n";
 import { SearchMode } from "@/hooks/useGeneSearch";
 import { useSystemStats } from "@/hooks/useSystemStats";
 
-type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "api" | "settings";
+type ActiveTab = "dashboard" | "search" | "sequence" | "pubmed" | "settings";
 
 const sampleGenes = ["BRCA1", "TP53", "EGFR", "NM_007294", "P53_HUMAN", "APOE"];
 
@@ -250,11 +250,6 @@ export function DashboardPanel({
             <h2 className="mt-5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:text-4xl leading-[1.15]">
               {t("dashboard.title")}
             </h2>
-
-            {/* Description */}
-            <p className="mt-3.5 text-sm leading-7 text-slate-200/85 max-w-xl">
-              {t("dashboard.desc")}
-            </p>
 
             {/* CTAs */}
             <div className="mt-7 flex flex-wrap gap-3.5">
