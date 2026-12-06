@@ -100,6 +100,17 @@ class UniProtProvider(GeneProvider):
 
         organism_data = item.get("organism") or {}
         organism_name = organism_data.get("scientificName") or organism_data.get("commonName") or "Unknown"
+        taxon_id = organism_data.get("taxonId")
+
+        entry_audit = item.get("entryAudit") if isinstance(item.get("entryAudit"), dict) else {}
+        seq_version = entry_audit.get("sequenceVersion")
+        acc_str = str(accession).strip() if accession else ""
+        if acc_str and seq_version is not None and "." not in acc_str:
+            accession_version: str | None = f"{acc_str}.{seq_version}"
+        elif acc_str:
+            accession_version = acc_str
+        else:
+            accession_version = None
 
         sequence_data = item.get("sequence") or {}
         protein_sequence = sequence_data.get("value") if isinstance(sequence_data, dict) else None
@@ -120,6 +131,8 @@ class UniProtProvider(GeneProvider):
             "id": str(accession),
             "gene_id": str(accession),
             "external_id": str(accession),
+            "accession_version": accession_version,
+            "taxid": int(taxon_id) if taxon_id and str(taxon_id).isdigit() else None,
             "data_type": "protein",
             "database": "uniprotkb",
             "symbol": gene_symbol or query,

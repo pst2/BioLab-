@@ -101,3 +101,95 @@ async def test_ping_returns_true(monkeypatch):
 def test_extract_pubmed_doi_missing_returns_none():
     client = NCBIClient()
     assert client._extract_pubmed_doi({"articleids": []}) is None
+
+
+@pytest.mark.asyncio
+async def test_get_bio_record_by_id_populates_accession_version(monkeypatch):
+    client = NCBIClient()
+
+    async def fake_get_json(endpoint, params):
+        return {
+            "result": {
+                "1519245997": {
+                    "uid": "1519245997",
+                    "caption": "NM_000546",
+                    "accessionversion": "NM_000546.6",
+                    "title": "Homo sapiens tumor protein p53 (TP53), transcript variant 1, mRNA",
+                    "organism": "Homo sapiens",
+                    "taxid": 9606,
+                    "slen": 4,
+                }
+            }
+        }
+
+    async def fake_get_text(endpoint, params):
+        return ">NM_000546.6 TP53\nATGC"
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    monkeypatch.setattr(client, "_get_text", fake_get_text)
+
+    record = await client.get_bio_record_by_id("1519245997")
+    assert record is not None
+    assert record["accession_version"] == "NM_000546.6"
+    assert record["genomic_accession"] == "NM_000546.6"
+    assert record["taxid"] == 9606
+
+
+@pytest.mark.asyncio
+async def test_get_gene_by_id_populates_accession_version(monkeypatch):
+    client = NCBIClient()
+
+    async def fake_get_json(endpoint, params):
+        return {
+            "result": {
+                "7157": {
+                    "uid": "7157",
+                    "name": "TP53",
+                    "description": "tumor protein p53",
+                    "summary": "This gene encodes a tumor suppressor protein.",
+                    "organism": {"scientificname": "Homo sapiens", "taxid": 9606},
+                    "chromosome": "17",
+                    "genomicinfo": [
+                        {"chraccver": "NC_000017.11", "chrstart": 7668420, "chrstop": 7687489}
+                    ],
+                }
+            }
+        }
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    gene = await client.get_gene_by_id("7157")
+    assert gene is not None
+    assert gene["accession_version"] == "NC_000017.11"
+    assert gene["genomic_accession"] == "NC_000017.11"
+    assert gene["taxid"] == 9606
+
+
+def test_normalize_bio_summary_populates_accession_version():
+    client = NCBIClient()
+    nuc = client._normalize_bio_summary(
+        "nucleotide",
+        "nuccore",
+        "1519245997",
+        {
+            "uid": "1519245997",
+            "caption": "NM_000546",
+            "accessionversion": "NM_000546.6",
+            "title": "Homo sapiens tumor protein p53 (TP53), transcript variant 1, mRNA",
+            "organism": "Homo sapiens",
+        },
+    )
+    assert nuc["accession_version"] == "NM_000546.6"
+
+    prot = client._normalize_bio_summary(
+        "protein",
+        "protein",
+        "12345",
+        {
+            "uid": "12345",
+            "caption": "NP_000537",
+            "accessionversion": "NP_000537.3",
+            "title": "cellular tumor antigen p53 isoform a [Homo sapiens]",
+            "organism": "Homo sapiens",
+        },
+    )
+    assert prot["accession_version"] == "NP_000537.3"

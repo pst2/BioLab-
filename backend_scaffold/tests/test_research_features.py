@@ -230,6 +230,108 @@ def test_db_models_fair_provenance_columns(db_session, sample_gene):
     assert record["accession_version"] == "NC_000017.11"
 
 
+def test_gene_repo_extracts_accession_version_from_legacy_raw_payloads(db_session):
+    repo = GeneRepository(db_session)
+
+    # Legacy NCBI nuccore payload where accession_version column was None
+    repo.upsert(
+        {
+            "gene_id": "1519245997",
+            "symbol": "NM_000546",
+            "name": "Homo sapiens TP53 mRNA",
+            "organism": "Homo sapiens",
+            "data_type": "nucleotide",
+            "raw": {"uid": "1519245997", "caption": "NM_000546", "accessionversion": "NM_000546.6"},
+        },
+        source="ncbi",
+    )
+    # Ensembl payload with id + version
+    repo.upsert(
+        {
+            "gene_id": "ENSG00000141510",
+            "symbol": "TP53",
+            "name": "TP53",
+            "organism": "homo_sapiens",
+            "data_type": "gene",
+            "raw": {"id": "ENSG00000141510", "version": 18},
+        },
+        source="ensembl",
+    )
+    # UniProt payload with primaryAccession + entryAudit.sequenceVersion
+    repo.upsert(
+        {
+            "gene_id": "P04637",
+            "symbol": "TP53_UP",
+            "name": "Cellular tumor antigen p53",
+            "organism": "Homo sapiens",
+            "data_type": "protein",
+            "raw": {"primaryAccession": "P04637", "entryAudit": {"sequenceVersion": 4}},
+        },
+        source="uniprot",
+    )
+    db_session.commit()
+
+    nuc = repo.get_by_gene_id("1519245997")
+    assert nuc is not None and nuc["accession_version"] == "NM_000546.6"
+
+    ens = repo.get_by_gene_id("ENSG00000141510")
+    assert ens is not None and ens["accession_version"] == "ENSG00000141510.18"
+
+    up = repo.get_by_gene_id("P04637")
+    assert up is not None and up["accession_version"] == "P04637.4"
+
+
+@pytest.mark.asyncio
+async def test_gene_detail_does_not_overwrite_ncbi_gene_with_nuccore_gi(db_session, monkeypatch):
+    repo = GeneRepository(db_session)
+    # Simulate an un-enriched NCBI Gene row saved during search_genes("NM_000546.6")
+    repo.upsert(
+        {
+            "gene_id": "7157",
+            "symbol": "TP53",
+            "name": "tumor protein p53",
+            "description": "This gene encodes a tumor suppressor protein.",
+            "organism": "Homo sapiens",
+            "data_type": "gene",
+        },
+        source="ncbi",
+    )
+    db_session.commit()
+
+    service = GeneService(db_session)
+
+    async def fake_get_bio_record_by_id(record_id, **kwargs):
+        raise AssertionError(f"get_bio_record_by_id should not be called for NCBI Gene ID {record_id}")
+
+    async def fake_get_gene_by_id(gene_id):
+        return {
+            "gene_id": "7157",
+            "symbol": "TP53",
+            "name": "tumor protein p53",
+            "description": "tumor protein p53",
+            "summary": "This gene encodes a tumor suppressor protein.",
+            "organism": "Homo sapiens",
+            "taxid": 9606,
+            "chromosome": "17",
+            "genomic_accession": "NC_000017.11",
+            "accession_version": "NC_000017.11",
+            "start": 7668421,
+            "end": 7687490,
+            "aliases": ["P53"],
+            "ncbi_url": "https://www.ncbi.nlm.nih.gov/gene/7157",
+            "source": "ncbi",
+            "data_type": "gene",
+        }
+
+    monkeypatch.setattr(service.ncbi_client, "get_bio_record_by_id", fake_get_bio_record_by_id)
+    monkeypatch.setattr(service.ncbi_client, "get_gene_by_id", fake_get_gene_by_id)
+
+    detail = await service.get_gene_detail("7157")
+    assert detail["data"]["symbol"] == "TP53"
+    assert detail["data"]["accession_version"] == "NC_000017.11"
+    assert detail["data"]["genomic_accession"] == "NC_000017.11"
+
+
 def test_sequence_record_provenance_columns(db_session):
     from app.db.models import SequenceRecord
     seq = SequenceRecord(

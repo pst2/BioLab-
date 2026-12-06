@@ -147,10 +147,18 @@ class EnsemblProvider(GeneProvider):
         gene_id = str(data.get("id") or fallback_symbol)
         symbol = data.get("display_name") or fallback_symbol
         description = data.get("description") or ""
+        version = data.get("version")
+        if gene_id and version is not None and "." not in gene_id:
+            accession_version: str | None = f"{gene_id}.{version}"
+        elif "." in gene_id and any(ch.isalpha() for ch in gene_id) and any(ch.isdigit() for ch in gene_id):
+            accession_version = gene_id
+        else:
+            accession_version = None
         return {
             "id": gene_id,
             "gene_id": gene_id,
             "external_id": gene_id,
+            "accession_version": accession_version,
             "data_type": "gene",
             "database": "ensembl",
             "symbol": symbol,

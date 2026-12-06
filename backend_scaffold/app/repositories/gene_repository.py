@@ -1,11 +1,89 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.db.models import GeneRecord
+
+
+def _is_valid_accession(value: str | None) -> bool:
+    if not value:
+        return False
+    text = value.strip()
+    if not text or text.lower() == "unknown" or text.isdigit() or " " in text:
+        return False
+    return any(ch.isalpha() for ch in text) and any(ch.isdigit() for ch in text)
+
+
+def extract_accession_version(item: dict[str, Any] | None) -> str | None:
+    """Extract the most specific accession.version available from a normalized or raw record."""
+    if not isinstance(item, dict):
+        return None
+
+    explicit = str(item.get("accession_version") or "").strip()
+    if _is_valid_accession(explicit) and "." in explicit:
+        return explicit
+
+    raw = item.get("raw")
+    if isinstance(raw, dict):
+        # 1. NCBI nuccore / protein ESummary
+        raw_acc_ver = str(raw.get("accessionversion") or "").strip()
+        if _is_valid_accession(raw_acc_ver):
+            return raw_acc_ver
+
+        extra = str(raw.get("extra") or "")
+        if extra:
+            match = re.search(r"(?:^|\|)([A-Za-z]{1,6}_?[A-Za-z0-9]*\d+\.\d+)(?:\||$)", extra)
+            if match:
+                return match.group(1)
+
+        # 2. NCBI Gene ESummary genomicinfo / locationhist
+        for field in ("genomicinfo", "locationhist"):
+            entries = raw.get(field)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        chraccver = str(entry.get("chraccver") or "").strip()
+                        if _is_valid_accession(chraccver):
+                            return chraccver
+
+        # 3. Ensembl lookup payload (id + version)
+        ens_id = str(raw.get("id") or "").strip()
+        ens_ver = raw.get("version")
+        if _is_valid_accession(ens_id) and ens_ver is not None and "." not in ens_id:
+            return f"{ens_id}.{ens_ver}"
+
+        # 4. UniProtKB entry payload (primaryAccession + entryAudit.sequenceVersion)
+        up_acc = str(raw.get("primaryAccession") or "").strip()
+        entry_audit = raw.get("entryAudit") if isinstance(raw.get("entryAudit"), dict) else {}
+        seq_ver = entry_audit.get("sequenceVersion")
+        if _is_valid_accession(up_acc):
+            if seq_ver is not None and "." not in up_acc:
+                return f"{up_acc}.{seq_ver}"
+            return up_acc
+
+        # 5. BV-BRC feature payload
+        for bvbrc_key in ("accession", "protein_id", "refseq_locus_tag"):
+            bv_val = str(raw.get(bvbrc_key) or "").strip()
+            if _is_valid_accession(bv_val):
+                return bv_val
+
+    genomic_acc = str(item.get("genomic_accession") or "").strip()
+    if _is_valid_accession(genomic_acc):
+        return genomic_acc
+
+    if _is_valid_accession(explicit):
+        return explicit
+
+    for fallback_key in ("caption", "accession"):
+        cand = str(item.get(fallback_key) or "").strip()
+        if _is_valid_accession(cand):
+            return cand
+
+    return None
 
 
 class GeneRepository:
@@ -23,6 +101,7 @@ class GeneRepository:
                     GeneRecord.description.ilike(term),
                     GeneRecord.organism.ilike(term),
                     GeneRecord.ncbi_gene_id.ilike(term),
+                    GeneRecord.accession_version.ilike(term),
                 )
             )
             .order_by(GeneRecord.updated_at.desc())
@@ -59,8 +138,10 @@ class GeneRepository:
         organism = (item.get("organism") or "Unknown").strip() or "Unknown"
         ncbi_gene_id = str(item.get("gene_id") or item.get("ncbi_gene_id") or "").strip() or None
         data_type = str(item.get("data_type") or "gene").lower()
+        resolved_acc_ver = extract_accession_version(item)
         acc = str(
-            item.get("accession_version")
+            resolved_acc_ver
+            or item.get("accession_version")
             or item.get("genomic_accession")
             or item.get("external_id")
             or item.get("caption")
@@ -106,13 +187,18 @@ class GeneRepository:
         row.genome_assembly = item.get("genome_assembly") or item.get("assembly")
         raw_taxid = item.get("taxid") or item.get("taxonomy_id")
         row.taxid = int(raw_taxid) if raw_taxid and str(raw_taxid).isdigit() else None
-        row.accession_version = item.get("accession_version") or item.get("genomic_accession") or acc
+        row.accession_version = resolved_acc_ver or row.accession_version
         row.source = source
         row.payload = item
         return row
 
     def to_dict(self, row: GeneRecord) -> dict[str, Any]:
         payload = row.payload or {}
+        resolved_acc_ver = row.accession_version
+        if not resolved_acc_ver or "." not in str(resolved_acc_ver):
+            payload_acc_ver = extract_accession_version(payload)
+            if payload_acc_ver:
+                resolved_acc_ver = payload_acc_ver
         data = {
             "id": row.id,
             "gene_id": row.ncbi_gene_id or str(row.id),
@@ -122,10 +208,12 @@ class GeneRepository:
             "organism": row.organism,
             "genome_assembly": row.genome_assembly,
             "taxid": row.taxid,
-            "accession_version": row.accession_version,
+            "accession_version": resolved_acc_ver,
             "source": row.source,
         }
         data.update({key: value for key, value in payload.items() if key not in data or not data[key]})
+        if resolved_acc_ver:
+            data["accession_version"] = resolved_acc_ver
         data["local_id"] = row.id
         data["source"] = row.source
         return data

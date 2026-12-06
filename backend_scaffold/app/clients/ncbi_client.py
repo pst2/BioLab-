@@ -87,17 +87,23 @@ class NCBIClient:
             item = result_map.get(gene_id, {})
             if not item:
                 continue
-            results.append(
-                {
-                    "gene_id": str(item.get("uid", gene_id)),
-                    "symbol": item.get("name") or "",
-                    "name": item.get("description") or "",
-                    "description": self._shorten_text(
-                        item.get("summary") or item.get("description") or "", 500
-                    ),
-                    "organism": self._extract_gene_organism(item),
-                }
-            )
+            genomic_accession = self._extract_gene_genomic_accession(item)
+            taxid = self._extract_gene_taxid(item)
+            entry: dict[str, Any] = {
+                "gene_id": str(item.get("uid", gene_id)),
+                "symbol": item.get("name") or "",
+                "name": item.get("description") or "",
+                "description": self._shorten_text(
+                    item.get("summary") or item.get("description") or "", 500
+                ),
+                "organism": self._extract_gene_organism(item),
+            }
+            if genomic_accession:
+                entry["genomic_accession"] = genomic_accession
+                entry["accession_version"] = genomic_accession
+            if taxid is not None:
+                entry["taxid"] = taxid
+            results.append(entry)
         return results
 
     async def get_gene_by_id(self, gene_id: str) -> dict[str, Any] | None:
@@ -134,14 +140,14 @@ class NCBIClient:
         #                                               ...}]}
         # IMPORTANT: For minus-strand genes, chrstart > chrstop (NCBI quirk).
         # We always normalise so that gene_start <= gene_end.
-        genomic_accession: str | None = None
+        genomic_accession: str | None = self._extract_gene_genomic_accession(item)
         gene_start: int | None = None
         gene_end: int | None = None
         genomic_info = item.get("genomicinfo")
         if isinstance(genomic_info, list) and genomic_info:
             first = genomic_info[0]
             if isinstance(first, dict):
-                genomic_accession = first.get("chraccver") or None
+                genomic_accession = first.get("chraccver") or genomic_accession
                 raw_start = first.get("chrstart")
                 raw_stop = first.get("chrstop")
                 if raw_start is not None and raw_stop is not None:
@@ -171,8 +177,10 @@ class NCBIClient:
             "description": item.get("description") or item.get("summary") or "",
             "summary": item.get("summary") or item.get("description") or "",
             "organism": organism,
+            "taxid": self._extract_gene_taxid(item),
             "chromosome": item.get("chromosome") or item.get("maplocation") or "Unknown",
             "genomic_accession": genomic_accession,
+            "accession_version": genomic_accession,
             "start": gene_start,
             "end": gene_end,
             "aliases": aliases[:30],
@@ -221,12 +229,13 @@ class NCBIClient:
                 ncbi_type = "nucleotide" if db == "nuccore" else "protein"
                 internal_uid = str(item.get("uid", record_id))
                 caption = item.get("caption") or item.get("accessionversion") or record_id
-                acc_ver = item.get("accessionversion") or caption
+                acc_ver = self._extract_record_accession_version(item, fallback=record_id) or caption
                 title = item.get("title") or item.get("extra") or ""
                 organism = item.get("organism") or item.get("taxname") or "Unknown"
                 if isinstance(organism, dict):
                     organism = organism.get("scientificname") or organism.get("commonname") or "Unknown"
                 slen = item.get("slen")
+                raw_taxid = item.get("taxid")
 
                 # Extract cleaner gene symbol from title if present, e.g. "(KRAS)" or "GN=KRAS"
                 extracted_symbol = caption
@@ -246,9 +255,11 @@ class NCBIClient:
                     "description": title,
                     "summary": title,
                     "organism": organism,
+                    "taxid": int(raw_taxid) if raw_taxid and str(raw_taxid).isdigit() else None,
                     "data_type": ncbi_type,
                     "database": db,
                     "source": "ncbi",
+                    "accession_version": self._extract_record_accession_version(item, fallback=record_id),
                     "genomic_accession": acc_ver if ncbi_type == "nucleotide" else None,
                     "ncbi_url": f"https://www.ncbi.nlm.nih.gov/{db}/{caption}",
                     "raw": item,
@@ -438,10 +449,14 @@ class NCBIClient:
     ) -> dict[str, Any]:
         if data_type == "gene":
             gene_id = str(item.get("uid", record_id))
+            genomic_accession = self._extract_gene_genomic_accession(item)
             return {
                 "id": gene_id,
                 "gene_id": gene_id,
                 "external_id": gene_id,
+                "genomic_accession": genomic_accession,
+                "accession_version": genomic_accession,
+                "taxid": self._extract_gene_taxid(item),
                 "data_type": "gene",
                 "database": "gene",
                 "symbol": item.get("name") or "",
@@ -456,6 +471,7 @@ class NCBIClient:
         external_id = str(item.get("uid", record_id))
         title = item.get("title") or item.get("caption") or item.get("extra") or external_id
         caption = item.get("caption") or external_id
+        acc_ver = self._extract_record_accession_version(item, fallback=record_id)
         organism = item.get("organism") or item.get("taxname") or "Unknown"
         if isinstance(organism, dict):
             organism = organism.get("scientificname") or organism.get("commonname") or "Unknown"
@@ -464,6 +480,8 @@ class NCBIClient:
             "id": external_id,
             "gene_id": external_id,
             "external_id": external_id,
+            "accession_version": acc_ver,
+            "genomic_accession": acc_ver if data_type == "nucleotide" else None,
             "data_type": data_type,
             "database": ncbi_db,
             "symbol": caption,
@@ -633,6 +651,55 @@ class NCBIClient:
         if isinstance(organism, dict):
             return organism.get("scientificname") or organism.get("commonname") or "Unknown"
         return "Unknown"
+
+    def _extract_gene_taxid(self, item: dict[str, Any]) -> int | None:
+        organism = item.get("organism")
+        if isinstance(organism, dict):
+            taxid = organism.get("taxid")
+            if taxid is not None and str(taxid).isdigit():
+                return int(taxid)
+        taxid = item.get("taxid")
+        if taxid is not None and str(taxid).isdigit():
+            return int(taxid)
+        return None
+
+    def _extract_gene_genomic_accession(self, item: dict[str, Any]) -> str | None:
+        for field in ("genomicinfo", "locationhist"):
+            entries = item.get(field)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        acc = str(entry.get("chraccver") or "").strip()
+                        if acc:
+                            return acc
+        return None
+
+    def _extract_record_accession_version(
+        self,
+        item: dict[str, Any],
+        *,
+        fallback: str | None = None,
+    ) -> str | None:
+        acc_ver = str(item.get("accessionversion") or "").strip()
+        if acc_ver and not acc_ver.isdigit():
+            return acc_ver
+
+        extra = str(item.get("extra") or "")
+        if extra:
+            match = re.search(r"(?:^|\|)([A-Za-z]{1,6}_?[A-Za-z0-9]*\d+\.\d+)(?:\||$)", extra)
+            if match:
+                return match.group(1)
+
+        for candidate in (item.get("caption"), fallback):
+            cand = str(candidate or "").strip()
+            if cand and "." in cand and any(ch.isalpha() for ch in cand) and any(ch.isdigit() for ch in cand):
+                return cand
+
+        caption = str(item.get("caption") or "").strip()
+        if caption and any(ch.isalpha() for ch in caption) and any(ch.isdigit() for ch in caption):
+            return caption
+
+        return None
 
     def _extract_pubmed_authors(self, item: dict[str, Any]) -> list[str]:
         authors = item.get("authors", [])

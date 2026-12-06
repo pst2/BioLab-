@@ -188,9 +188,9 @@ class GeneService(BaseSearchService):
             data_type = str(local.get("data_type") or "gene").lower()
 
             # Ensure genomic_accession is populated for nucleotide/protein records if symbol or accession looks valid
-            if not local.get("genomic_accession"):
-                acc_cand = local.get("symbol") or local.get("accession") or local.get("caption")
-                if acc_cand and any(ch.isalpha() for ch in str(acc_cand)):
+            if not local.get("genomic_accession") and data_type in ("nucleotide", "protein"):
+                acc_cand = local.get("accession_version") or local.get("symbol") or local.get("accession") or local.get("caption")
+                if acc_cand and any(ch.isalpha() for ch in str(acc_cand)) and any(ch.isdigit() for ch in str(acc_cand)):
                     local["genomic_accession"] = str(acc_cand)
 
             is_placeholder = (
@@ -360,21 +360,24 @@ class GeneService(BaseSearchService):
             return enrich_with_sequence_fields(record)
 
         has_real_data = bool(record.get("fasta") or record.get("sequence"))
+        record_data_type = str(record.get("data_type") or "gene").lower()
 
         missing_igv_data = (
             source == "ncbi"
-            and record.get("data_type", "gene") == "gene"
+            and record_data_type == "gene"
             and record_id.isdigit()
-            and not record.get("genomic_accession")
+            and (not record.get("genomic_accession") or not record.get("accession_version"))
         )
 
-        if missing_igv_data:
+        if missing_igv_data and has_real_data:
             try:
                 fresh = await self.ncbi_client.get_gene_by_id(record_id)
                 if fresh and fresh.get("genomic_accession"):
                     record = {
                         **record,
                         "genomic_accession": fresh["genomic_accession"],
+                        "accession_version": fresh.get("accession_version") or fresh["genomic_accession"],
+                        "taxid": fresh.get("taxid") or record.get("taxid"),
                         "start": fresh.get("start") or record.get("start"),
                         "end": fresh.get("end") or record.get("end"),
                         "chromosome": fresh.get("chromosome") or record.get("chromosome"),
@@ -407,7 +410,7 @@ class GeneService(BaseSearchService):
                 or str(record.get("external_id") or "")
             ).strip()
             looks_like_acc = (
-                acc_cand.isdigit()
+                (acc_cand.isdigit() and record_data_type in ("nucleotide", "protein"))
                 or (any(ch.isalpha() for ch in acc_cand) and any(ch.isdigit() for ch in acc_cand))
             )
             if looks_like_acc and not has_real_data:

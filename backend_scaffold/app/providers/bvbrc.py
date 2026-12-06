@@ -51,10 +51,12 @@ class BvBrcProvider(GeneProvider):
         gene_symbol = item.get("gene") or item.get("refseq_locus_tag") or item.get("product") or feature_id
         product = item.get("product") or gene_symbol or "Unknown genome feature"
         feature_id = str(feature_id or gene_symbol or product)
+        acc_ver = item.get("accession") or item.get("protein_id") or item.get("refseq_locus_tag")
         return {
             "id": feature_id,
             "gene_id": feature_id,
             "external_id": feature_id,
+            "accession_version": str(acc_ver).strip() if acc_ver else None,
             "data_type": "gene",
             "database": "bv-brc",
             "symbol": gene_symbol,

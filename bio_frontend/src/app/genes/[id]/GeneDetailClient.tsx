@@ -33,11 +33,82 @@ const GENE_CACHE_PREFIX = "biolab:gene:";
 type CountMap = Record<string, number>;
 type DetailTab = "overview" | "sequence" | "visualization" | "metadata";
 
+function isValidAccessionToken(value?: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  if (!text || text.toLowerCase() === "unknown" || /^\d+$/.test(text) || /\s/.test(text)) {
+    return false;
+  }
+  return /[A-Za-z]/.test(text) && /\d/.test(text);
+}
+
+function extractAccessionVersion(gene: Partial<GeneDetail>): string | undefined {
+  const explicit = typeof gene.accession_version === "string" ? gene.accession_version.trim() : "";
+  if (isValidAccessionToken(explicit) && explicit.includes(".")) {
+    return explicit;
+  }
+
+  const raw = typeof gene.raw === "object" && gene.raw !== null ? (gene.raw as Record<string, unknown>) : null;
+  if (raw) {
+    if (isValidAccessionToken(raw.accessionversion)) {
+      return raw.accessionversion.trim();
+    }
+    if (typeof raw.extra === "string") {
+      const match = raw.extra.match(/(?:^|\|)([A-Za-z]{1,6}_?[A-Za-z0-9]*\d+\.\d+)(?:\||$)/);
+      if (match?.[1]) return match[1];
+    }
+    for (const key of ["genomicinfo", "locationhist"] as const) {
+      const list = raw[key];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (typeof item === "object" && item !== null) {
+            const chraccver = (item as Record<string, unknown>).chraccver;
+            if (isValidAccessionToken(chraccver)) return chraccver.trim();
+          }
+        }
+      }
+    }
+    if (isValidAccessionToken(raw.id) && (typeof raw.version === "number" || typeof raw.version === "string") && !raw.id.includes(".")) {
+      return `${raw.id.trim()}.${raw.version}`;
+    }
+    const primaryAcc = raw.primaryAccession;
+    const entryAudit = typeof raw.entryAudit === "object" && raw.entryAudit !== null ? (raw.entryAudit as Record<string, unknown>) : null;
+    const seqVer = entryAudit?.sequenceVersion;
+    if (isValidAccessionToken(primaryAcc)) {
+      if ((typeof seqVer === "number" || typeof seqVer === "string") && !primaryAcc.includes(".")) {
+        return `${primaryAcc.trim()}.${seqVer}`;
+      }
+      return primaryAcc.trim();
+    }
+    for (const bvKey of ["accession", "protein_id", "refseq_locus_tag"] as const) {
+      if (isValidAccessionToken(raw[bvKey])) {
+        return (raw[bvKey] as string).trim();
+      }
+    }
+  }
+
+  const location = gene.visualization?.location as Record<string, unknown> | undefined;
+  const genomicAcc = gene.genomic_accession || (typeof location?.genomic_accession === "string" ? location.genomic_accession : undefined);
+  if (isValidAccessionToken(genomicAcc)) {
+    return genomicAcc.trim();
+  }
+
+  if (isValidAccessionToken(explicit)) {
+    return explicit;
+  }
+
+  return undefined;
+}
+
 function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
   const geneId = String(gene.gene_id ?? gene.external_id ?? gene.id ?? id);
   const visualization = gene.visualization || {};
   const location = visualization.location || {};
   const composition = visualization.sequence_composition || {};
+  const genomicAccession =
+    gene.genomic_accession ||
+    ((location as Record<string, unknown>).genomic_accession as string | undefined);
+  const accessionVersion = extractAccessionVersion({ ...gene, genomic_accession: genomicAccession });
   return {
     ...gene,
     gene_id: geneId,
@@ -50,12 +121,11 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     start: gene.start ?? location.start,
     end: gene.end ?? location.end,
     strand: gene.strand ?? location.strand,
-    assembly: gene.assembly || location.assembly,
+    assembly: gene.assembly || gene.genome_assembly || location.assembly,
+    accession_version: accessionVersion,
     // genomic_accession may live at top-level (freshly fetched) or inside
     // visualization.location (older records enriched by build_gene_visualization)
-    genomic_accession:
-      gene.genomic_accession ||
-      (location as Record<string, unknown>).genomic_accession as string | undefined,
+    genomic_accession: genomicAccession,
     aliases: Array.isArray(gene.aliases) ? gene.aliases : [],
     sequence: gene.sequence,
     sequence_type: gene.sequence_type,
@@ -138,6 +208,10 @@ function mergeGeneDetails(cached: GeneDetail | null, fresh: GeneDetail): GeneDet
     description: isFreshPlaceholder ? cached.description : (fresh.description || cached.description),
     organism: isFreshPlaceholder || fresh.organism === "Unknown" ? cached.organism : (fresh.organism || cached.organism),
     summary: isFreshPlaceholder ? cached.summary : (fresh.summary || cached.summary),
+    accession_version: fresh.accession_version || cached.accession_version,
+    genomic_accession: fresh.genomic_accession || cached.genomic_accession,
+    assembly: fresh.assembly || cached.assembly,
+    taxid: fresh.taxid ?? cached.taxid,
     sequence,
     sequence_length: sequenceLength,
     fasta,
@@ -496,7 +570,7 @@ export default function GeneDetailClient({ id }: { id: string }) {
               <div className="grid gap-6 lg:grid-cols-2">
                 <GeneSummaryCard gene={gene} geneId={geneId} />
                 <AliasSection aliases={gene.aliases || []} />
-                <ClinicalAndReferences gene={gene} external={external} />
+                <ClinicalAndReferences gene={gene} external={external} showAccessionVersion />
                 <LocationCard gene={gene} />
               </div>
             )}
@@ -1298,10 +1372,13 @@ function FunctionalDomains({ protein, transcripts }: { protein?: GeneProteinInfo
   );
 }
 
-function ClinicalAndReferences({ gene, external }: { gene: GeneDetail; external: { provider: string; href: string } | null }) {
+function ClinicalAndReferences({ gene, external, showAccessionVersion = false }: { gene: GeneDetail; external: { provider: string; href: string } | null; showAccessionVersion?: boolean }) {
   const { t } = useLanguage();
-  const refs = [
-    { label: sourceLabel(gene.source, gene.database, t), value: String(gene.gene_id || gene.external_id || gene.id || t("common.unknown")), href: external?.href },
+  const refs: Array<{ label: string; value: string; href?: string; mono?: boolean }> = [
+    { label: sourceLabel(gene.source, gene.database, t), value: String(gene.gene_id || gene.external_id || gene.id || t("common.unknown")), href: external?.href, mono: true },
+    ...(showAccessionVersion && gene.accession_version
+      ? [{ label: t("detail.accessionVersion"), value: gene.accession_version, mono: true }]
+      : []),
     { label: t("detail.database"), value: gene.database || gene.source || t("common.unknown"), href: gene.source_url || gene.provider_url },
     { label: t("detail.organism"), value: gene.organism || t("common.unknown") },
     { label: t("detail.assembly"), value: gene.assembly || t("common.unknown") },
@@ -1318,7 +1395,7 @@ function ClinicalAndReferences({ gene, external }: { gene: GeneDetail; external:
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         {refs.map((ref) => {
-          const content = <><span className="text-[10px] font-medium uppercase tracking-[0.07em] text-slate-400 dark:text-slate-500">{ref.label}</span><span className="truncate text-sm font-medium text-slate-800 dark:text-slate-200">{ref.value}</span></>;
+          const content = <><span className="text-[10px] font-medium uppercase tracking-[0.07em] text-slate-400 dark:text-slate-500">{ref.label}</span><span className={`truncate text-sm font-medium ${ref.mono ? "font-mono" : ""} text-slate-800 dark:text-slate-200`}>{ref.value}</span></>;
           return ref.href ? <a key={ref.label} href={ref.href} target="_blank" rel="noreferrer" className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 transition hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600">{content}</a> : <div key={ref.label} className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3">{content}</div>;
         })}
       </div>
@@ -1335,11 +1412,22 @@ function GeneSummaryCard({ gene, geneId }: { gene: GeneDetail; geneId: string })
       <div className="mt-4 space-y-3">
         <Field label={t("detail.symbol")} value={gene.symbol} strong />
         <Field label={t("detail.name")} value={gene.name || t("common.unknown")} />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t("detail.accession")} value={geneId} mono />
-          <Field label={t("detail.database")} value={gene.database || gene.source || t("common.unknown")} />
-        </div>
-        <Field label={t("detail.lastSynced")} value={gene.last_synced_at || t("common.unknown")} />
+        {gene.accession_version ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t("detail.accession")} value={geneId} mono />
+            <Field label={t("detail.accessionVersion")} value={gene.accession_version} mono />
+            <Field label={t("detail.database")} value={gene.database || gene.source || t("common.unknown")} />
+            <Field label={t("detail.lastSynced")} value={gene.last_synced_at || t("common.unknown")} />
+          </div>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={t("detail.accession")} value={geneId} mono />
+              <Field label={t("detail.database")} value={gene.database || gene.source || t("common.unknown")} />
+            </div>
+            <Field label={t("detail.lastSynced")} value={gene.last_synced_at || t("common.unknown")} />
+          </>
+        )}
       </div>
     </section>
   );
