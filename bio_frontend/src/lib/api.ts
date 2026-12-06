@@ -82,6 +82,8 @@ export interface GeneResult {
   external_id?: string | number;
   accession_version?: string;
   genomic_accession?: string;
+  assembly?: string;
+  genome_assembly?: string;
   data_type?: string;
   database?: string;
   symbol: string;

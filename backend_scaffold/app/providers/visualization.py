@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.utils.assembly import extract_genome_assembly
+
 
 def clean_sequence(sequence: str | None) -> str:
     if not sequence:
@@ -43,13 +45,15 @@ def build_gene_visualization(record: dict[str, Any]) -> dict[str, Any]:
     transcripts = record.get("transcripts") if isinstance(record.get("transcripts"), list) else []
     protein = record.get("protein") if isinstance(record.get("protein"), dict) else None
 
+    resolved_assembly = extract_genome_assembly(record)
+
     return {
         "location": {
             "chromosome": chromosome,
             "start": start,
             "end": end,
             "strand": record.get("strand"),
-            "assembly": record.get("assembly") or record.get("assembly_name") or "Unknown",
+            "assembly": resolved_assembly,
             # NC_/NW_/NZ_ accession for IGV.js — may be None for non-NCBI records
             "genomic_accession": record.get("genomic_accession") or None,
         },
@@ -65,6 +69,11 @@ def enrich_with_sequence_fields(record: dict[str, Any], *, sequence_type: str = 
     end = _safe_int(record.get("end"))
     if start is not None and end is not None and start > end:
         record["start"], record["end"] = end, start
+
+    resolved_assembly = extract_genome_assembly(record)
+    if resolved_assembly:
+        record["assembly"] = resolved_assembly
+        record["genome_assembly"] = resolved_assembly
 
     sequence = clean_sequence(record.get("sequence"))
     if sequence:

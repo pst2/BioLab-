@@ -9,6 +9,11 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
+from app.utils.assembly import (
+    clean_assembly_value,
+    extract_assembly_from_ncbi_bio_item,
+    extract_assembly_from_ncbi_gene_item,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +94,7 @@ class NCBIClient:
                 continue
             genomic_accession = self._extract_gene_genomic_accession(item)
             taxid = self._extract_gene_taxid(item)
+            assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
             entry: dict[str, Any] = {
                 "gene_id": str(item.get("uid", gene_id)),
                 "symbol": item.get("name") or "",
@@ -101,6 +107,9 @@ class NCBIClient:
             if genomic_accession:
                 entry["genomic_accession"] = genomic_accession
                 entry["accession_version"] = genomic_accession
+            if assembly:
+                entry["assembly"] = assembly
+                entry["genome_assembly"] = assembly
             if taxid is not None:
                 entry["taxid"] = taxid
             results.append(entry)
@@ -170,6 +179,8 @@ class NCBIClient:
                     except (TypeError, ValueError):
                         pass
 
+        assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
+
         return {
             "gene_id": str(item.get("uid", gene_id)),
             "symbol": item.get("name") or f"Gene {gene_id}",
@@ -179,6 +190,8 @@ class NCBIClient:
             "organism": organism,
             "taxid": self._extract_gene_taxid(item),
             "chromosome": item.get("chromosome") or item.get("maplocation") or "Unknown",
+            "assembly": assembly,
+            "genome_assembly": assembly,
             "genomic_accession": genomic_accession,
             "accession_version": genomic_accession,
             "start": gene_start,
@@ -247,6 +260,9 @@ class NCBIClient:
                     if gn_match:
                         extracted_symbol = gn_match.group(1)
 
+                assembly = extract_assembly_from_ncbi_bio_item(item)
+                chromosome = self._extract_bio_chromosome(item)
+
                 record: dict[str, Any] = {
                     "gene_id": caption or record_id,
                     "external_id": caption,
@@ -256,6 +272,9 @@ class NCBIClient:
                     "summary": title,
                     "organism": organism,
                     "taxid": int(raw_taxid) if raw_taxid and str(raw_taxid).isdigit() else None,
+                    "chromosome": chromosome,
+                    "assembly": assembly,
+                    "genome_assembly": assembly,
                     "data_type": ncbi_type,
                     "database": db,
                     "source": "ncbi",
@@ -450,12 +469,15 @@ class NCBIClient:
         if data_type == "gene":
             gene_id = str(item.get("uid", record_id))
             genomic_accession = self._extract_gene_genomic_accession(item)
+            assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
             return {
                 "id": gene_id,
                 "gene_id": gene_id,
                 "external_id": gene_id,
                 "genomic_accession": genomic_accession,
                 "accession_version": genomic_accession,
+                "assembly": assembly,
+                "genome_assembly": assembly,
                 "taxid": self._extract_gene_taxid(item),
                 "data_type": "gene",
                 "database": "gene",
@@ -472,6 +494,7 @@ class NCBIClient:
         title = item.get("title") or item.get("caption") or item.get("extra") or external_id
         caption = item.get("caption") or external_id
         acc_ver = self._extract_record_accession_version(item, fallback=record_id)
+        assembly = extract_assembly_from_ncbi_bio_item(item)
         organism = item.get("organism") or item.get("taxname") or "Unknown"
         if isinstance(organism, dict):
             organism = organism.get("scientificname") or organism.get("commonname") or "Unknown"
@@ -482,6 +505,8 @@ class NCBIClient:
             "external_id": external_id,
             "accession_version": acc_ver,
             "genomic_accession": acc_ver if data_type == "nucleotide" else None,
+            "assembly": assembly,
+            "genome_assembly": assembly,
             "data_type": data_type,
             "database": ncbi_db,
             "symbol": caption,
@@ -645,6 +670,60 @@ class NCBIClient:
     # ------------------------------------------------------------------- #
     # Private helpers                                                        #
     # ------------------------------------------------------------------- #
+
+    async def resolve_assembly_name(
+        self,
+        *,
+        assembly_acc: str | None = None,
+        taxid: int | str | None = None,
+        organism: str | None = None,
+    ) -> str | None:
+        """Resolve a human-readable genome assembly label via NCBI Assembly E-utilities."""
+        queries: list[str] = []
+        acc_clean = clean_assembly_value(assembly_acc)
+        if acc_clean:
+            queries.append(f"{acc_clean}[Assembly Accession]")
+        if taxid is not None and str(taxid).strip().isdigit():
+            tid = str(taxid).strip()
+            queries.append(
+                f'txid{tid}[Organism:exp] AND ("reference genome"[Filter] OR "representative genome"[Filter]) AND latest[Filter]'
+            )
+            queries.append(f"txid{tid}[Organism:exp] AND latest[Filter]")
+        org_clean = clean_assembly_value(organism)
+        if org_clean:
+            queries.append(
+                f'"{org_clean}"[Organism] AND ("reference genome"[Filter] OR "representative genome"[Filter]) AND latest[Filter]'
+            )
+            queries.append(f'"{org_clean}"[Organism] AND latest[Filter]')
+
+        for term in queries:
+            try:
+                ids = await self._esearch_ids(database="assembly", term=term, retmax=1)
+                if not ids:
+                    continue
+                summary = await self._get_json("esummary.fcgi", {"db": "assembly", "id": ids[0], "retmode": "json"})
+                doc = summary.get("result", {}).get(ids[0], {})
+                if not isinstance(doc, dict):
+                    continue
+                asm_name = clean_assembly_value(doc.get("assemblyname"))
+                asm_acc = clean_assembly_value(doc.get("assemblyaccession"))
+                if asm_name and asm_acc and asm_acc.lower() not in asm_name.lower():
+                    return f"{asm_name} ({asm_acc})"
+                if asm_name:
+                    return asm_name
+                if asm_acc:
+                    return asm_acc
+            except Exception:
+                continue
+        return None
+
+    def _extract_bio_chromosome(self, item: dict[str, Any]) -> str | None:
+        subtypes = str(item.get("subtype") or "").split("|")
+        subnames = str(item.get("subname") or "").split("|")
+        for st, sn in zip(subtypes, subnames):
+            if st.strip().lower() == "chromosome" and sn.strip():
+                return sn.strip()
+        return None
 
     def _extract_gene_organism(self, item: dict[str, Any]) -> str:
         organism = item.get("organism")

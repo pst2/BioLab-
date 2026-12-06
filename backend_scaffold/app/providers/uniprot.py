@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 import httpx
 
 from app.providers.base import GeneProvider, GeneResult
 from app.providers.visualization import wrap_fasta
+from app.utils.assembly import reference_assembly_for_organism
 
 UNIPROT_SEARCH_URL = "https://rest.uniprot.org/uniprotkb/search"
 UNIPROT_ENTRY_URL = "https://rest.uniprot.org/uniprotkb"
@@ -127,12 +129,27 @@ class UniProtProvider(GeneProvider):
             "features": features,
         }
 
+        assembly = reference_assembly_for_organism(taxid=taxon_id, organism=organism_name)
+        chromosome: str | None = None
+        for xref in item.get("uniProtKBCrossReferences") or []:
+            if isinstance(xref, dict) and xref.get("database") == "Proteomes":
+                for prop in xref.get("properties") or []:
+                    if isinstance(prop, dict) and prop.get("key") == "Component":
+                        comp = str(prop.get("value") or "")
+                        chr_match = re.search(r"Chromosome\s+([A-Za-z0-9_.-]+)", comp, re.IGNORECASE)
+                        if chr_match:
+                            chromosome = chr_match.group(1)
+                            break
+
         return {
             "id": str(accession),
             "gene_id": str(accession),
             "external_id": str(accession),
             "accession_version": accession_version,
             "taxid": int(taxon_id) if taxon_id and str(taxon_id).isdigit() else None,
+            "chromosome": chromosome,
+            "assembly": assembly,
+            "genome_assembly": assembly,
             "data_type": "protein",
             "database": "uniprotkb",
             "symbol": gene_symbol or query,
@@ -151,7 +168,10 @@ class UniProtProvider(GeneProvider):
             "visualization": {
                 "protein": protein,
                 "sequence_composition": {},
-                "location": {},
+                "location": {
+                    "chromosome": chromosome or "Unknown",
+                    "assembly": assembly,
+                },
                 "transcripts": [],
             },
             "raw": item,

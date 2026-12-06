@@ -7,6 +7,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.db.models import GeneRecord
+from app.utils.assembly import clean_assembly_value, extract_genome_assembly
 
 
 def _is_valid_accession(value: str | None) -> bool:
@@ -184,9 +185,10 @@ class GeneRepository:
         row.description = item.get("description") or item.get("summary") or ""
         row.organism = organism
         row.ncbi_gene_id = ncbi_gene_id
-        row.genome_assembly = item.get("genome_assembly") or item.get("assembly")
+        resolved_assembly = extract_genome_assembly(item)
+        row.genome_assembly = resolved_assembly or clean_assembly_value(row.genome_assembly)
         raw_taxid = item.get("taxid") or item.get("taxonomy_id")
-        row.taxid = int(raw_taxid) if raw_taxid and str(raw_taxid).isdigit() else None
+        row.taxid = int(raw_taxid) if raw_taxid and str(raw_taxid).isdigit() else row.taxid
         row.accession_version = resolved_acc_ver or row.accession_version
         row.source = source
         row.payload = item
@@ -199,6 +201,15 @@ class GeneRepository:
             payload_acc_ver = extract_accession_version(payload)
             if payload_acc_ver:
                 resolved_acc_ver = payload_acc_ver
+
+        merged_for_asm = {
+            **payload,
+            "organism": row.organism or payload.get("organism"),
+            "taxid": row.taxid or payload.get("taxid"),
+            "genome_assembly": clean_assembly_value(row.genome_assembly) or payload.get("genome_assembly"),
+        }
+        resolved_assembly = extract_genome_assembly(merged_for_asm)
+
         data = {
             "id": row.id,
             "gene_id": row.ncbi_gene_id or str(row.id),
@@ -206,7 +217,8 @@ class GeneRepository:
             "name": row.name,
             "description": row.description,
             "organism": row.organism,
-            "genome_assembly": row.genome_assembly,
+            "genome_assembly": resolved_assembly,
+            "assembly": resolved_assembly,
             "taxid": row.taxid,
             "accession_version": resolved_acc_ver,
             "source": row.source,
@@ -214,6 +226,20 @@ class GeneRepository:
         data.update({key: value for key, value in payload.items() if key not in data or not data[key]})
         if resolved_acc_ver:
             data["accession_version"] = resolved_acc_ver
+        if resolved_assembly:
+            data["genome_assembly"] = resolved_assembly
+            data["assembly"] = resolved_assembly
+            if isinstance(data.get("visualization"), dict) and isinstance(data["visualization"].get("location"), dict):
+                data["visualization"] = {
+                    **data["visualization"],
+                    "location": {
+                        **data["visualization"]["location"],
+                        "assembly": resolved_assembly,
+                    },
+                }
+        elif clean_assembly_value(data.get("assembly")) is None:
+            data["assembly"] = None
+            data["genome_assembly"] = None
         data["local_id"] = row.id
         data["source"] = row.source
         return data

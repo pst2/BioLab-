@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 
 from app.providers.base import GeneProvider, GeneResult
+from app.utils.assembly import clean_assembly_value, map_assembly_accession, reference_assembly_for_organism
 
 BVBRC_FEATURE_URL = "https://www.bv-brc.org/api/genome_feature/"
 
@@ -52,17 +53,25 @@ class BvBrcProvider(GeneProvider):
         product = item.get("product") or gene_symbol or "Unknown genome feature"
         feature_id = str(feature_id or gene_symbol or product)
         acc_ver = item.get("accession") or item.get("protein_id") or item.get("refseq_locus_tag")
+        organism_name = item.get("genome_name") or item.get("organism_name") or item.get("taxon_name") or "Unknown"
+        raw_asm = clean_assembly_value(item.get("assembly_accession") or item.get("genome_id"))
+        assembly = (
+            map_assembly_accession(raw_asm)
+            or reference_assembly_for_organism(taxid=item.get("taxon_id"), organism=organism_name)
+        )
         return {
             "id": feature_id,
             "gene_id": feature_id,
             "external_id": feature_id,
             "accession_version": str(acc_ver).strip() if acc_ver else None,
+            "assembly": assembly,
+            "genome_assembly": assembly,
             "data_type": "gene",
             "database": "bv-brc",
             "symbol": gene_symbol,
             "name": product,
             "description": product,
-            "organism": item.get("genome_name") or item.get("organism_name") or item.get("taxon_name") or "Unknown",
+            "organism": organism_name,
             "source": self.name,
             "source_url": f"https://www.bv-brc.org/view/Feature/{feature_id}",
             "provider_url": f"https://www.bv-brc.org/view/Feature/{feature_id}",

@@ -55,9 +55,12 @@ const MAX_INITIAL_CHUNK = 100_000;
 
 /** Common genome assembly versions for display */
 const ASSEMBLY_LABELS: Record<string, string> = {
+  "GRCh38.p14": "GRCh38.p14 / hg38",
   "GRCh38": "GRCh38 / hg38",
+  "GRCh37.p13": "GRCh37.p13 / hg19",
   "GRCh37": "GRCh37 / hg19",
   "GRCm39": "GRCm39 / mm39",
+  "GRCm38.p6": "GRCm38.p6 / mm10",
   "GRCm38": "GRCm38 / mm10",
 };
 

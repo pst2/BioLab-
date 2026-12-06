@@ -4,6 +4,7 @@ import httpx
 
 from app.providers.base import GeneProvider, GeneResult
 from app.providers.visualization import enrich_with_sequence_fields, wrap_fasta
+from app.utils.assembly import clean_assembly_value, reference_assembly_for_organism
 
 ENSEMBL_REST_URL = "https://rest.ensembl.org"
 
@@ -134,12 +135,14 @@ class EnsemblProvider(GeneProvider):
                 "exons": exons,
             })
 
+        asm = clean_assembly_value(data.get("assembly_name") or data.get("assembly")) or reference_assembly_for_organism(organism=species)
         return {
             "chromosome": data.get("seq_region_name") or data.get("chromosome") or "Unknown",
             "start": data.get("start"),
             "end": data.get("end"),
             "strand": data.get("strand"),
-            "assembly": data.get("assembly_name") or data.get("assembly") or "Unknown",
+            "assembly": asm,
+            "genome_assembly": asm,
             "transcripts": transcripts,
         }
 
@@ -154,6 +157,7 @@ class EnsemblProvider(GeneProvider):
             accession_version = gene_id
         else:
             accession_version = None
+        asm = clean_assembly_value(data.get("assembly_name") or data.get("assembly")) or reference_assembly_for_organism(organism=species)
         return {
             "id": gene_id,
             "gene_id": gene_id,
@@ -172,6 +176,7 @@ class EnsemblProvider(GeneProvider):
             "start": data.get("start"),
             "end": data.get("end"),
             "strand": data.get("strand"),
-            "assembly": data.get("assembly_name") or data.get("assembly") or "Unknown",
+            "assembly": asm,
+            "genome_assembly": asm,
             "raw": data,
         }

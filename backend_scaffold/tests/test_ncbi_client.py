@@ -149,6 +149,13 @@ async def test_get_gene_by_id_populates_accession_version(monkeypatch):
                     "summary": "This gene encodes a tumor suppressor protein.",
                     "organism": {"scientificname": "Homo sapiens", "taxid": 9606},
                     "chromosome": "17",
+                    "locationhist": [
+                        {
+                            "annotationrelease": "RS_2026_11",
+                            "assemblyaccver": "GCF_000001405.40",
+                            "chraccver": "NC_000017.11",
+                        }
+                    ],
                     "genomicinfo": [
                         {"chraccver": "NC_000017.11", "chrstart": 7668420, "chrstop": 7687489}
                     ],
@@ -161,6 +168,8 @@ async def test_get_gene_by_id_populates_accession_version(monkeypatch):
     assert gene is not None
     assert gene["accession_version"] == "NC_000017.11"
     assert gene["genomic_accession"] == "NC_000017.11"
+    assert gene["assembly"] == "GRCh38.p14"
+    assert gene["genome_assembly"] == "GRCh38.p14"
     assert gene["taxid"] == 9606
 
 

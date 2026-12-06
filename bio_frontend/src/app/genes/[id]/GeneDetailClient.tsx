@@ -100,6 +100,93 @@ function extractAccessionVersion(gene: Partial<GeneDetail>): string | undefined 
   return undefined;
 }
 
+const INVALID_ASSEMBLY_SET = new Set(["", "unknown", "không rõ", "khong ro", "none", "null", "n/a", "na", "-", "—"]);
+
+const CLIENT_ASSEMBLY_ACC_MAP: Record<string, string> = {
+  "GCF_000001405.40": "GRCh38.p14",
+  "GCF_000001405.39": "GRCh38.p13",
+  "GCF_000001405.25": "GRCh37.p13",
+  "GCF_009914755.1": "T2T-CHM13v2.0",
+  "GCF_000001635.27": "GRCm39",
+  "GCF_000001635.26": "GRCm38.p6",
+  "GCF_036323735.1": "GRCr8",
+  "GCF_015227675.2": "mRatBN7.2",
+  "GCF_000002035.6": "GRCz11",
+  "GCF_002263795.3": "ARS-UCD2.0",
+  "GCF_000003025.6": "Sscrofa11.1",
+  "GCF_016699485.2": "GRCg7b",
+  "GCF_000001215.4": "BDGP6.46",
+  "GCF_000002985.6": "WBcel235",
+  "GCF_000146045.2": "R64",
+  "GCF_000001735.4": "TAIR10.1",
+  "GCF_000005845.2": "ASM584v2",
+  "GCF_009858895.2": "ASM985889v3",
+};
+
+const CLIENT_ORGANISM_ASSEMBLY_MAP: Record<string, string> = {
+  "homo sapiens": "GRCh38.p14",
+  "human": "GRCh38.p14",
+  "mus musculus": "GRCm39",
+  "mouse": "GRCm39",
+  "rattus norvegicus": "GRCr8",
+  "danio rerio": "GRCz11",
+  "bos taurus": "ARS-UCD2.0",
+  "sus scrofa": "Sscrofa11.1",
+  "gallus gallus": "GRCg7b",
+  "meleagris gallopavo": "Turkey_5.1",
+  "canis lupus familiaris": "UU_Cfam_GSD_1.0",
+  "felis catus": "F.catus_Fca126_mat1.0",
+  "drosophila melanogaster": "BDGP6.46",
+  "caenorhabditis elegans": "WBcel235",
+  "saccharomyces cerevisiae": "R64",
+  "arabidopsis thaliana": "TAIR10.1",
+  "oryza sativa": "IRGSP-1.0",
+  "zea mays": "Zm-B73-REFERENCE-NAM-5.0",
+  "escherichia coli": "ASM584v2",
+  "severe acute respiratory syndrome coronavirus 2": "ASM985889v3",
+  "sars-cov-2": "ASM985889v3",
+};
+
+function cleanAssembly(value?: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (INVALID_ASSEMBLY_SET.has(trimmed.toLowerCase())) return undefined;
+  const upper = trimmed.toUpperCase();
+  return CLIENT_ASSEMBLY_ACC_MAP[upper] || trimmed;
+}
+
+function extractAssembly(gene: Partial<GeneDetail>): string | undefined {
+  const direct =
+    cleanAssembly(gene.assembly) ||
+    cleanAssembly(gene.genome_assembly) ||
+    cleanAssembly(gene.visualization?.location?.assembly);
+  if (direct) return direct;
+
+  const raw = typeof gene.raw === "object" && gene.raw !== null ? (gene.raw as Record<string, unknown>) : null;
+  if (raw) {
+    const rawAsmName = cleanAssembly(raw.assembly_name) || cleanAssembly(raw.assembly);
+    if (rawAsmName) return rawAsmName;
+
+    if (Array.isArray(raw.locationhist)) {
+      for (const item of raw.locationhist) {
+        if (typeof item === "object" && item !== null) {
+          const accVer = cleanAssembly((item as Record<string, unknown>).assemblyaccver);
+          if (accVer) return accVer;
+        }
+      }
+    }
+  }
+
+  if (typeof gene.organism === "string") {
+    const orgNorm = gene.organism.trim().toLowerCase().replace(/_/g, " ");
+    if (CLIENT_ORGANISM_ASSEMBLY_MAP[orgNorm]) {
+      return CLIENT_ORGANISM_ASSEMBLY_MAP[orgNorm];
+    }
+  }
+
+  return undefined;
+}
+
 function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
   const geneId = String(gene.gene_id ?? gene.external_id ?? gene.id ?? id);
   const visualization = gene.visualization || {};
@@ -109,6 +196,14 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     gene.genomic_accession ||
     ((location as Record<string, unknown>).genomic_accession as string | undefined);
   const accessionVersion = extractAccessionVersion({ ...gene, genomic_accession: genomicAccession });
+  const resolvedAssembly = extractAssembly(gene);
+  const normalizedVis = {
+    ...visualization,
+    location: {
+      ...location,
+      assembly: resolvedAssembly || cleanAssembly(location.assembly),
+    },
+  };
   return {
     ...gene,
     gene_id: geneId,
@@ -121,7 +216,8 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     start: gene.start ?? location.start,
     end: gene.end ?? location.end,
     strand: gene.strand ?? location.strand,
-    assembly: gene.assembly || gene.genome_assembly || location.assembly,
+    assembly: resolvedAssembly,
+    genome_assembly: resolvedAssembly,
     accession_version: accessionVersion,
     // genomic_accession may live at top-level (freshly fetched) or inside
     // visualization.location (older records enriched by build_gene_visualization)
@@ -136,7 +232,7 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     at_content: gene.at_content ?? composition.at_content,
     transcripts: gene.transcripts || visualization.transcripts || [],
     protein: gene.protein || visualization.protein || null,
-    visualization,
+    visualization: normalizedVis,
     ncbi_url: gene.ncbi_url || (String(gene.source).toLowerCase() === "ncbi" ? `https://www.ncbi.nlm.nih.gov/gene/${geneId}` : undefined),
     source_url: gene.source_url,
     provider_url: gene.provider_url,
@@ -179,12 +275,19 @@ function mergeGeneDetails(cached: GeneDetail | null, fresh: GeneDetail): GeneDet
   const atContent = fresh.at_content ?? cached.at_content;
   const protein = fresh.protein || cached.protein;
 
+  const resolvedAssembly =
+    cleanAssembly(fresh.assembly) ||
+    cleanAssembly(fresh.genome_assembly) ||
+    cleanAssembly(cached.assembly) ||
+    cleanAssembly(cached.genome_assembly);
+
   const mergedVis = {
     ...cached.visualization,
     ...fresh.visualization,
     location: {
       ...cached.visualization?.location,
       ...fresh.visualization?.location,
+      assembly: resolvedAssembly,
     },
     sequence_composition:
       fresh.visualization?.sequence_composition ||
@@ -210,7 +313,8 @@ function mergeGeneDetails(cached: GeneDetail | null, fresh: GeneDetail): GeneDet
     summary: isFreshPlaceholder ? cached.summary : (fresh.summary || cached.summary),
     accession_version: fresh.accession_version || cached.accession_version,
     genomic_accession: fresh.genomic_accession || cached.genomic_accession,
-    assembly: fresh.assembly || cached.assembly,
+    assembly: resolvedAssembly,
+    genome_assembly: resolvedAssembly,
     taxid: fresh.taxid ?? cached.taxid,
     sequence,
     sequence_length: sequenceLength,

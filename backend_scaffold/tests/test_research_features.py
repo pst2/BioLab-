@@ -330,6 +330,42 @@ async def test_gene_detail_does_not_overwrite_ncbi_gene_with_nuccore_gi(db_sessi
     assert detail["data"]["symbol"] == "TP53"
     assert detail["data"]["accession_version"] == "NC_000017.11"
     assert detail["data"]["genomic_accession"] == "NC_000017.11"
+    assert detail["data"]["assembly"] == "GRCh38.p14"
+    assert detail["data"]["genome_assembly"] == "GRCh38.p14"
+
+
+@pytest.mark.asyncio
+async def test_gene_detail_resolves_bare_assembly_accession_via_ncbi_assembly(db_session, monkeypatch):
+    service = GeneService(db_session)
+
+    async def fake_get_gene_by_id(gene_id):
+        return {
+            "gene_id": "147751665",
+            "symbol": "TIGAR",
+            "name": "TP53 induced glycolysis regulatory phosphatase",
+            "description": "TP53 induced glycolysis regulatory phosphatase",
+            "summary": "Regulates glycolysis.",
+            "organism": "Lissotriton vulgaris",
+            "chromosome": "1_1",
+            "genomic_accession": "NC_141685.1",
+            "accession_version": "NC_141685.1",
+            "assembly": "GCF_964263255.1",
+            "genome_assembly": "GCF_964263255.1",
+            "source": "ncbi",
+            "data_type": "gene",
+        }
+
+    async def fake_resolve_assembly_name(*, assembly_acc=None, taxid=None, organism=None):
+        assert assembly_acc == "GCF_964263255.1"
+        return "aLisVul1.2 (GCF_964263255.1)"
+
+    monkeypatch.setattr(service.ncbi_client, "get_gene_by_id", fake_get_gene_by_id)
+    monkeypatch.setattr(service.ncbi_client, "resolve_assembly_name", fake_resolve_assembly_name)
+
+    detail = await service.get_gene_detail("147751665")
+    assert detail["data"]["assembly"] == "aLisVul1.2 (GCF_964263255.1)"
+    assert detail["data"]["genome_assembly"] == "aLisVul1.2 (GCF_964263255.1)"
+    assert detail["data"]["visualization"]["location"]["assembly"] == "aLisVul1.2 (GCF_964263255.1)"
 
 
 def test_sequence_record_provenance_columns(db_session):

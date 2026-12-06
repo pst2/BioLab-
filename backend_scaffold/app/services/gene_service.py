@@ -15,6 +15,11 @@ from app.providers.uniprot import UniProtProvider
 from app.providers.visualization import enrich_with_sequence_fields
 from app.repositories.gene_repository import GeneRepository
 from app.services.base_search_service import BaseSearchService
+from app.utils.assembly import (
+    clean_assembly_value,
+    extract_genome_assembly,
+    is_bare_assembly_accession,
+)
 
 
 class GeneService(BaseSearchService):
@@ -222,6 +227,7 @@ class GeneService(BaseSearchService):
         # 2. If the detail ID is clearly from a fallback provider, query that provider directly.
         provider_detail = await self._fetch_provider_detail(gene_id)
         if provider_detail:
+            provider_detail = await self._ensure_assembly(provider_detail)
             self.gene_repo.upsert(provider_detail, source=provider_detail.get("source") or "provider")
             self.db.commit()
             return self._response(
@@ -242,6 +248,7 @@ class GeneService(BaseSearchService):
         try:
             external_gene = await self.ncbi_client.get_gene_by_id(gene_id)
             if external_gene:
+                external_gene = await self._ensure_assembly(external_gene)
                 external_gene = enrich_with_sequence_fields(external_gene)
                 self.gene_repo.upsert(external_gene, source="ncbi")
                 self.db.commit()
@@ -271,6 +278,7 @@ class GeneService(BaseSearchService):
                 bio_record = await self.ncbi_client.get_bio_record_by_id(gene_id)
                 if bio_record:
                     bio_record["gene_id"] = gene_id
+                    bio_record = await self._ensure_assembly(bio_record)
                     bio_record = enrich_with_sequence_fields(bio_record)
                     self.gene_repo.upsert(bio_record, source="ncbi")
                     self.db.commit()
@@ -315,7 +323,11 @@ class GeneService(BaseSearchService):
 
         # 4. If an existing local record was found (even without full sequence), return it now
         if local and not is_placeholder:
-            enriched = enrich_with_sequence_fields(local)
+            resolved_local = await self._ensure_assembly(dict(local))
+            enriched = enrich_with_sequence_fields(resolved_local)
+            if enriched.get("assembly") and enriched.get("assembly") != local.get("assembly"):
+                self.gene_repo.upsert(enriched, source=local.get("source") or "local_db")
+                self.db.commit()
             return self._response(
                 message="Gene detail loaded from local workspace",
                 data=enriched,
@@ -395,13 +407,22 @@ class GeneService(BaseSearchService):
                 pass
 
         if has_real_data:
+            record = await self._ensure_assembly(dict(record))
             return enrich_with_sequence_fields(record)
 
         try:
             if source == "ensembl" or record_id.startswith("ENS"):
-                return await self.ensembl_provider.get_detail(record_id, organism=record.get("organism")) or enrich_with_sequence_fields(record)
+                det = await self.ensembl_provider.get_detail(record_id, organism=record.get("organism"))
+                if det:
+                    det = await self._ensure_assembly(det)
+                    return det
+                return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
             if source == "uniprot" or record.get("database") == "uniprotkb":
-                return await self.uniprot_provider.get_detail(record_id) or enrich_with_sequence_fields(record)
+                det = await self.uniprot_provider.get_detail(record_id)
+                if det:
+                    det = await self._ensure_assembly(det)
+                    return det
+                return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
             # For NCBI nucleotide/protein records or any accession without sequence, try to re-fetch from nuccore/protein.
             acc_cand = (
                 record_id
@@ -419,12 +440,50 @@ class GeneService(BaseSearchService):
                     if bio and (bio.get("fasta") or bio.get("sequence")):
                         merged = {**record, **bio}
                         merged["gene_id"] = record.get("gene_id") or acc_cand
+                        merged = await self._ensure_assembly(merged)
                         return enrich_with_sequence_fields(merged)
                 except Exception:
                     pass
         except Exception:
             return enrich_with_sequence_fields(record)
-        return enrich_with_sequence_fields(record)
+        return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
+
+    async def _ensure_assembly(self, record: dict) -> dict:
+        local_asm = extract_genome_assembly(record)
+        if local_asm and not is_bare_assembly_accession(local_asm):
+            record["assembly"] = local_asm
+            record["genome_assembly"] = local_asm
+            return record
+
+        taxid = record.get("taxid")
+        organism = clean_assembly_value(record.get("organism"))
+        cache_token = (
+            (local_asm.lower() if local_asm else None)
+            or (f"txid:{taxid}" if taxid else None)
+            or (f"org:{organism.lower()}" if organism else None)
+        )
+        resolved: str | None = None
+        if cache_token:
+            cache_key = f"assembly:v1:{cache_token}"
+            cached_entry = self.cache_repo.get_valid_entry(cache_key)
+            if cached_entry and isinstance(cached_entry.payload, dict):
+                resolved = clean_assembly_value(cached_entry.payload.get("assembly"))
+            elif cached_entry is None:
+                try:
+                    resolved = await self.ncbi_client.resolve_assembly_name(
+                        assembly_acc=local_asm,
+                        taxid=taxid,
+                        organism=organism,
+                    )
+                    self.cache_repo.set(cache_key, {"assembly": resolved}, ttl_seconds=2_592_000)
+                except Exception:
+                    resolved = None
+
+        final_asm = resolved or local_asm
+        if final_asm:
+            record["assembly"] = final_asm
+            record["genome_assembly"] = final_asm
+        return record
 
     async def _fetch_provider_detail(self, gene_id: str):
         try:
