@@ -81,7 +81,12 @@ class SequenceService:
         )
 
     def _find_local_sequence(self, accession: str) -> str | None:
-        """Find sequence in local DB by accession, symbol, or NCBI ID (local-first policy)."""
+        """Find a full standalone sequence in local DB by its own accession/ID (local-first policy).
+
+        IMPORTANT: Do NOT match a `data_type == 'gene'` record merely because its chromosome
+        `genomic_accession` (e.g. NC_000017.11) equals `accession` — multiple genes share the
+        same chromosome and a gene record only holds a sliced gene region, not the whole chromosome.
+        """
         if not self.db:
             return None
         acc = accession.strip()
@@ -103,38 +108,61 @@ class SequenceService:
         except Exception as exc:
             logger.warning("Local SequenceRecord lookup failed for %s: %s", accession, exc)
 
-        # 2. GeneRecord direct fields (symbol, ncbi_gene_id)
+        # 2. GeneRecord direct fields (symbol, ncbi_gene_id, accession_version) where the record
+        #    itself IS this sequence (not a chromosomal NC_/NW_/NT_ container of multiple genes)
+        is_chromosome_acc = clean_acc.upper().startswith(("NC_", "NW_", "NT_", "NG_", "AC_"))
         try:
-            gene_rec = (
+            candidates = (
                 self.db.query(GeneRecord)
                 .filter(
                     (GeneRecord.symbol.ilike(acc))
                     | (GeneRecord.symbol.ilike(clean_acc))
                     | (GeneRecord.ncbi_gene_id == acc)
                     | (GeneRecord.ncbi_gene_id == clean_acc)
+                    | (GeneRecord.accession_version.ilike(acc))
+                    | (GeneRecord.accession_version.ilike(f"{clean_acc}.%"))
                 )
-                .first()
+                .all()
             )
-            if gene_rec and gene_rec.payload and isinstance(gene_rec.payload, dict):
-                seq = gene_rec.payload.get("sequence")
+            for gene_rec in candidates:
+                payload = gene_rec.payload if isinstance(gene_rec.payload, dict) else {}
+                dt = str(payload.get("data_type") or "gene").lower()
+                if is_chromosome_acc and dt == "gene":
+                    continue
+                if payload.get("sequence_preview"):
+                    continue
+                seq = payload.get("sequence")
                 if seq and isinstance(seq, str) and len(seq.strip()) > 0:
                     return seq.strip()
         except Exception as exc:
             logger.warning("Local GeneRecord lookup failed for %s: %s", accession, exc)
 
-        # 3. GeneRecord payload search (genomic_accession, caption, accession inside JSON)
-        try:
-            gene_rec = (
-                self.db.query(GeneRecord)
-                .filter(cast(GeneRecord.payload, String).ilike(f"%{clean_acc}%"))
-                .first()
-            )
-            if gene_rec and gene_rec.payload and isinstance(gene_rec.payload, dict):
-                seq = gene_rec.payload.get("sequence")
-                if seq and isinstance(seq, str) and len(seq.strip()) > 0:
-                    return seq.strip()
-        except Exception:
-            pass
+        # 3. GeneRecord payload search for standalone nucleotide/protein records only
+        if not is_chromosome_acc:
+            try:
+                rows = (
+                    self.db.query(GeneRecord)
+                    .filter(cast(GeneRecord.payload, String).ilike(f"%{clean_acc}%"))
+                    .limit(10)
+                    .all()
+                )
+                for gene_rec in rows:
+                    payload = gene_rec.payload if isinstance(gene_rec.payload, dict) else {}
+                    dt = str(payload.get("data_type") or "gene").lower()
+                    if dt not in ("nucleotide", "protein") or payload.get("sequence_preview"):
+                        continue
+                    rec_accs = {
+                        str(payload.get("genomic_accession") or "").split(".")[0].upper(),
+                        str(payload.get("accession_version") or "").split(".")[0].upper(),
+                        str(payload.get("external_id") or "").split(".")[0].upper(),
+                        str(payload.get("symbol") or "").split(".")[0].upper(),
+                    }
+                    if clean_acc.upper() in rec_accs:
+                        seq = payload.get("sequence")
+                        if seq and isinstance(seq, str) and len(seq.strip()) > 0:
+                            return seq.strip()
+            except Exception:
+                pass
 
         return None
 
@@ -306,6 +334,29 @@ class SequenceService:
             if self.cache_repository:
                 self.cache_repository.set(cache_key, {"raw": fasta_text})
             return fasta_text
+
+        # Support Ensembl stable IDs (ENSG*, ENST*, ENSMUSG*, etc.) via Ensembl REST API
+        if accession.upper().startswith("ENS") and any(ch.isdigit() for ch in accession):
+            ens_base = accession.split(".")[0]
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                ens_resp = await client.get(
+                    f"https://rest.ensembl.org/sequence/id/{ens_base}",
+                    params={"type": "genomic"},
+                    headers={"Accept": "text/plain"},
+                )
+                ens_resp.raise_for_status()
+                raw_seq = "".join(ch for ch in ens_resp.text.strip().upper() if ch.isalpha())
+                if raw_seq:
+                    s_idx = max(0, (start or 1) - 1)
+                    if s_idx < len(raw_seq):
+                        e_idx = min(end, len(raw_seq)) if (end is not None and end > s_idx) else len(raw_seq)
+                        sliced = raw_seq[s_idx:e_idx]
+                    else:
+                        sliced = raw_seq[:100_000]
+                    fasta_text = f">{accession}\n{sliced}\n"
+                    if self.cache_repository:
+                        self.cache_repository.set(cache_key, {"raw": fasta_text})
+                    return fasta_text
 
         try:
             fasta_text = await self.ncbi_client.fetch_sequence_fasta_region(

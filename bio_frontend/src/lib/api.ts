@@ -123,6 +123,7 @@ export interface GeneDetail {
   sequence?: string;
   sequence_type?: string;
   sequence_length?: number;
+  sequence_preview?: boolean;
   fasta?: string;
   base_counts?: Record<string, number>;
   gc_content?: number;

@@ -59,11 +59,27 @@ class BvBrcProvider(GeneProvider):
             map_assembly_accession(raw_asm)
             or reference_assembly_for_organism(taxid=item.get("taxon_id"), organism=organism_name)
         )
-        return {
+        contig_acc = str(item.get("accession") or "").strip() or None
+        if contig_acc and (contig_acc.isdigit() or not any(c.isalpha() for c in contig_acc) or not any(c.isdigit() for c in contig_acc)):
+            contig_acc = None
+        start = item.get("start")
+        end = item.get("end")
+        try:
+            start_int = int(start) if start is not None else None
+            end_int = int(end) if end is not None else None
+            if start_int is not None and end_int is not None and start_int > end_int:
+                start_int, end_int = end_int, start_int
+        except (TypeError, ValueError):
+            start_int, end_int = None, None
+        result: GeneResult = {
             "id": feature_id,
             "gene_id": feature_id,
             "external_id": feature_id,
             "accession_version": str(acc_ver).strip() if acc_ver else None,
+            "genomic_accession": contig_acc,
+            "start": start_int,
+            "end": end_int,
+            "strand": item.get("strand"),
             "assembly": assembly,
             "genome_assembly": assembly,
             "data_type": "gene",
@@ -77,3 +93,7 @@ class BvBrcProvider(GeneProvider):
             "provider_url": f"https://www.bv-brc.org/view/Feature/{feature_id}",
             "raw": item,
         }
+        na_seq = item.get("na_sequence")
+        if isinstance(na_seq, str) and na_seq.strip():
+            result["sequence"] = na_seq.strip()
+        return result

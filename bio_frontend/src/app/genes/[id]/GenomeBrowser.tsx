@@ -65,11 +65,34 @@ const ASSEMBLY_LABELS: Record<string, string> = {
 };
 
 /**
- * Regex for valid IGV FASTA reference accessions.
- * Must look like a real RefSeq or INSDC accession (e.g. NC_000005.10, NM_007294, MK570060.1, CM000667.2).
- * A plain numeric gene ID (e.g. "672") is NOT a valid FASTA accession for IGV.
+ * Regex for valid NCBI nuccore / RefSeq / INSDC nucleotide accessions.
+ * Examples: NC_000005.10, NW_025791793.1, NM_007294.4, XM_020943662.2, MK570060.1,
+ * OZ477478.1, CM000667.2, ABABU0315244.1.
+ * Excludes plain gene symbols (EGFR, BRCA1, TP53, IL6, TIGAR), numeric Gene IDs (672),
+ * Ensembl stable IDs (ENSG00000012048), and protein-only prefixes (NP_, XP_, WP_, YP_).
  */
-const VALID_ACCESSION_RE = /^(?=.*[A-Za-z])[A-Za-z0-9_.-]{3,40}$/;
+const REFSEQ_NUCCORE_RE = /^(?:AC|NC|NG|NT|NW|NZ|NM|NR|XM|XR)_\d{4,12}(?:\.\d+)?$/i;
+const INSDC_NUCCORE_RE = /^(?!ENS[A-Z]*\d)(?:[A-Za-z]{1}\d{5}|[A-Za-z]{2}\d{6,9}|[A-Za-z]{4,6}\d{6,12})(?:\.\d+)?$/;
+const CHROMOSOME_SCALE_ACC_RE = /^(?:AC|NC|NG|NT|NW|NZ)_\d+/i;
+
+function isValidNuccoreAccession(value?: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || /^\d+$/.test(trimmed)) return false;
+  return REFSEQ_NUCCORE_RE.test(trimmed) || INSDC_NUCCORE_RE.test(trimmed);
+}
+
+function extractCleanDnaSequence(raw?: string | null): string {
+  if (!raw) return "";
+  const seq = raw
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith(">"))
+    .join("")
+    .replace(/[^A-Za-z]/g, "")
+    .toUpperCase();
+  if (!seq || !/^[ACGTURYKMSWBDHVN]+$/.test(seq)) return "";
+  return seq;
+}
 
 /** Loading stage definitions for progress display */
 const LOADING_STAGES = [
@@ -90,16 +113,23 @@ interface GenomeBrowserProps {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function computePaddedRange(start: number, end: number, sequenceLength?: number) {
-  // Clamp start/end to valid range
+  // Clamp start/end to valid 1-based range
   const safeStart = Math.max(1, start);
   const safeEnd = Math.max(safeStart, end);
-  const maxBoundary = sequenceLength && sequenceLength > 0 ? sequenceLength : safeEnd;
+  // IMPORTANT: sequenceLength is ONLY an upper coordinate boundary when the record itself
+  // starts at position 1 and spans [1..sequenceLength] (e.g. a standalone mRNA/contig).
+  // For chromosomal genes (where start >> 1 and sequenceLength is the gene's length, NOT
+  // the chromosome's length), clamping to sequenceLength would collapse paddedEnd < paddedStart!
+  const hasStandaloneCeiling =
+    Boolean(sequenceLength && sequenceLength > 0 && safeStart === 1 && sequenceLength >= safeEnd);
   const paddedStart = Math.max(1, safeStart > LOCUS_PADDING ? safeStart - LOCUS_PADDING : 1);
-  let paddedEnd = Math.min(safeEnd + LOCUS_PADDING, maxBoundary);
+  let paddedEnd = hasStandaloneCeiling
+    ? Math.min(safeEnd + LOCUS_PADDING, sequenceLength!)
+    : safeEnd + LOCUS_PADDING;
   if (paddedEnd - paddedStart > MAX_INITIAL_CHUNK) {
     paddedEnd = paddedStart + MAX_INITIAL_CHUNK;
   }
-  if (paddedEnd <= paddedStart) paddedEnd = paddedStart + 1;
+  if (paddedEnd <= paddedStart) paddedEnd = Math.max(safeEnd, paddedStart + 1);
   return { paddedStart, paddedEnd };
 }
 
@@ -738,25 +768,57 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
   const isProtein =
     dataType.includes("protein") ||
     source.includes("uniprot") ||
-    Boolean(gene.protein?.uniprot_id) ||
-    Boolean(rawSeq && !/^[ACGTUN]+$/.test(rawSeq));
+    (Boolean(gene.protein?.uniprot_id) && !dataType.includes("gene") && !dataType.includes("nucleotide")) ||
+    Boolean(rawSeq && !/^[ACGTURYKMSWBDHVN]+$/.test(rawSeq));
 
-  // Resolve accession: prefer genomic_accession (NC_/NW_/NZ_ etc.), then
-  // fall back to gene_id or symbol if they look like real sequence accessions.
-  const looksLikeAccession = (value?: string | number) =>
-    Boolean(value && VALID_ACCESSION_RE.test(String(value)));
+  const localDnaSequence = !isProtein ? extractCleanDnaSequence(gene.sequence || gene.fasta) : "";
+
+  // Resolve remote NCBI nuccore accession ONLY when it is a genuine RefSeq/INSDC nucleotide accession.
+  const locationGenomicAcc = gene.visualization?.location?.genomic_accession;
+  const remoteNuccoreAccession =
+    (isValidNuccoreAccession(gene.genomic_accession) ? gene.genomic_accession.trim() : undefined) ||
+    (isValidNuccoreAccession(locationGenomicAcc) ? locationGenomicAcc.trim() : undefined) ||
+    (isValidNuccoreAccession(gene.accession_version) ? gene.accession_version.trim() : undefined) ||
+    (isValidNuccoreAccession(String(gene.gene_id || "")) ? String(gene.gene_id).trim() : undefined) ||
+    (isValidNuccoreAccession(String(gene.external_id || "")) ? String(gene.external_id).trim() : undefined) ||
+    (isValidNuccoreAccession(gene.symbol) ? gene.symbol.trim() : undefined);
+
+  // Ensembl stable IDs (ENSG*, ENST*, etc.) are also supported by /api/v1/sequence/igv/fasta
+  const ensemblId =
+    /^ENS[A-Z]*\d{6,}(?:\.\d+)?$/i.test(String(gene.gene_id || ""))
+      ? String(gene.gene_id).trim()
+      : undefined;
+
+  const isChromosomeRef = Boolean(
+    remoteNuccoreAccession && CHROMOSOME_SCALE_ACC_RE.test(remoteNuccoreAccession)
+  );
+  const hasExplicitCoords =
+    typeof gene.start === "number" &&
+    typeof gene.end === "number" &&
+    gene.start >= 1 &&
+    gene.end >= gene.start;
+
+  // Don't fetch position 1..50,000 (telomere Ns) of a whole chromosome when a gene's coordinates are unknown
+  const canUseRemoteNuccore = Boolean(
+    remoteNuccoreAccession && (!isChromosomeRef || hasExplicitCoords)
+  );
 
   const accession =
-    gene.genomic_accession ||
-    (looksLikeAccession(gene.gene_id) ? String(gene.gene_id) : undefined) ||
-    (looksLikeAccession(gene.symbol) ? gene.symbol : undefined);
+    (canUseRemoteNuccore ? remoteNuccoreAccession : undefined) ||
+    ensemblId ||
+    (localDnaSequence
+      ? String(gene.accession_version || gene.gene_id || gene.symbol || "SEQUENCE").replace(/\s+/g, "_")
+      : undefined);
 
-  const start = gene.start ?? 1;
-  const end = gene.end ?? (gene.sequence_length ? gene.sequence_length : 50_000);
-  const chromosome = gene.chromosome || "1";
+  const start = hasExplicitCoords ? gene.start! : 1;
+  const end = hasExplicitCoords
+    ? gene.end!
+    : localDnaSequence.length || (gene.sequence_length ? gene.sequence_length : 50_000);
+  const chromosome =
+    gene.chromosome && gene.chromosome.toLowerCase() !== "unknown" ? gene.chromosome : "1";
 
-  // Guard: require a valid accession string
-  const isSupported = Boolean(accession && VALID_ACCESSION_RE.test(accession));
+  // Supported whenever we have a valid remote nuccore region, an Ensembl ID, or an in-memory DNA sequence
+  const isSupported = Boolean(accession && (canUseRemoteNuccore || ensemblId || localDnaSequence.length > 0));
 
   // Toggle tracks visibility
   const handleToggleTracks = useCallback(() => {
@@ -773,28 +835,54 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     setTracksVisible(!tracksVisible);
   }, [tracksVisible]);
 
-  // Fullscreen toggle
+  // Fullscreen toggle — keep container mounted and notify IGV of resize
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => !prev);
+    requestAnimationFrame(() => {
+      browserInstanceRef.current?.visibilityChange?.();
+      window.dispatchEvent(new Event("resize"));
+    });
   }, []);
 
   // Escape key to exit fullscreen
   useEffect(() => {
     if (!isFullscreen) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsFullscreen(false);
+      if (e.key === "Escape") {
+        setIsFullscreen(false);
+        requestAnimationFrame(() => {
+          browserInstanceRef.current?.visibilityChange?.();
+          window.dispatchEvent(new Event("resize"));
+        });
+      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [isFullscreen]);
 
   useEffect(() => {
-    if (isProtein || !isSupported) return;
+    if (isProtein || !isSupported || !accession) return;
     if (!containerRef.current) return;
 
     const container = containerRef.current;
-    let browser: { removeAllTracks(): void; dispose?(): void; zoomIn?(): void; zoomOut?(): void; search?(locus: string): Promise<void> } | null = null;
+    let browser: {
+      removeAllTracks(): void;
+      dispose?(): void;
+      visibilityChange?(): void;
+      zoomIn?(): void;
+      zoomOut?(): void;
+      search?(locus: string): Promise<void>;
+    } | null = null;
     let cancelled = false;
+    let activeBlobUrl: string | null = null;
+
+    const makeBlobFastaUrl = (refId: string, seqText: string) => {
+      const wrapped = seqText.match(/.{1,70}/g)?.join("\n") || seqText;
+      const blob = new Blob([`>${refId}\n${wrapped}\n`], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      activeBlobUrl = url;
+      return url;
+    };
 
     setStatus("loading");
     setErrorMsg("");
@@ -806,40 +894,171 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         const createBrowserFn = await loadIgvCreateBrowser();
 
         if (cancelled) return;
-        setLoadingStage(1); // Fetching sequence
+        setLoadingStage(1); // Fetching / preparing sequence
 
-        const seqLen = gene.sequence_length || gene.sequence?.length;
-        const { paddedStart, paddedEnd } = computePaddedRange(start, end, seqLen);
-        const fastaURL = buildFastaUrl(accession!, start, end, seqLen);
-        const locusStr = buildRelativeLocus(accession!, start, end, seqLen);
+        const seqLen = gene.sequence_length || localDnaSequence.length || undefined;
+        let fastaURL = "";
+        let windowStart = 1;
+        let windowLen = 0;
+        let geneRelStart = 1;
+        let geneRelEnd = 2;
 
-        // Build a gene annotation track to highlight the gene region
-        const geneRelStart = Math.max(1, start - paddedStart + 1);
-        const geneRelEnd = Math.min(end - paddedStart + 1, paddedEnd - paddedStart + 1);
-        const annotationTrack = {
-          name: `${gene.symbol || 'Gene'} Region`,
-          type: 'annotation',
-          format: 'bed',
-          features: [{
-            chr: accession!,
-            start: geneRelStart,
-            end: Math.max(geneRelStart + 1, geneRelEnd),
-            name: gene.symbol || accession!,
-            score: 0,
-            strand: gene.strand === '-' || gene.strand === -1 ? '-' : '+',
-          }],
-          displayMode: 'EXPANDED',
-          color: '#06b6d4',
-          height: 40,
-        };
+        // Prefer instant in-memory Blob FASTA whenever we already hold the full sequence for a
+        // standalone record or non-nuccore gene (Ensembl, BV-BRC, local DB)
+        const useDirectLocalSequence =
+          localDnaSequence.length > 0 &&
+          (!canUseRemoteNuccore || (!isChromosomeRef && !gene.sequence_preview && start === 1));
+
+        if (useDirectLocalSequence) {
+          const sliceLen = Math.min(localDnaSequence.length, MAX_INITIAL_CHUNK);
+          const slicedSeq = localDnaSequence.slice(0, sliceLen);
+          fastaURL = makeBlobFastaUrl(accession, slicedSeq);
+          windowStart = hasExplicitCoords ? start : 1;
+          windowLen = slicedSeq.length;
+          geneRelStart = 1;
+          geneRelEnd = Math.max(2, windowLen);
+        } else if (canUseRemoteNuccore || ensemblId) {
+          const { paddedStart, paddedEnd } = computePaddedRange(start, end, seqLen);
+          const remoteUrl = buildFastaUrl(accession, start, end, seqLen);
+
+          // Pre-check remote FASTA so we can gracefully fall back to in-memory sequence on HTTP 429/502
+          let remoteOk = true;
+          let remoteErrorDetail = "";
+          if (localDnaSequence.length > 0) {
+            try {
+              const probe = await fetch(remoteUrl);
+              if (!probe.ok) {
+                remoteOk = false;
+                remoteErrorDetail = `HTTP ${probe.status}`;
+              } else {
+                const fastaText = await probe.text();
+                const parsedSeq = extractCleanDnaSequence(fastaText);
+                if (parsedSeq.length > 0) {
+                  fastaURL = makeBlobFastaUrl(accession, parsedSeq);
+                  windowStart = paddedStart;
+                  windowLen = parsedSeq.length;
+                  geneRelStart = Math.max(1, start - paddedStart + 1);
+                  geneRelEnd = Math.min(end - paddedStart + 1, windowLen);
+                } else {
+                  remoteOk = false;
+                }
+              }
+            } catch (fetchErr) {
+              remoteOk = false;
+              remoteErrorDetail = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+            }
+          }
+
+          if (!fastaURL) {
+            if (remoteOk) {
+              fastaURL = remoteUrl;
+              windowStart = paddedStart;
+              windowLen = Math.max(2, paddedEnd - paddedStart + 1);
+              geneRelStart = Math.max(1, start - paddedStart + 1);
+              geneRelEnd = Math.min(end - paddedStart + 1, windowLen);
+            } else if (localDnaSequence.length > 0) {
+              console.warn("Falling back to local gene sequence for IGV:", remoteErrorDetail);
+              const sliceLen = Math.min(localDnaSequence.length, MAX_INITIAL_CHUNK);
+              const slicedSeq = localDnaSequence.slice(0, sliceLen);
+              fastaURL = makeBlobFastaUrl(accession, slicedSeq);
+              windowStart = start;
+              windowLen = slicedSeq.length;
+              geneRelStart = 1;
+              geneRelEnd = Math.max(2, windowLen);
+            }
+          }
+        }
+
+        if (cancelled) return;
+
+        const safeRelEnd = Math.max(geneRelStart + 1, Math.min(geneRelEnd, Math.max(2, windowLen)));
+        const locusStr =
+          windowLen > 0 && windowLen <= 60
+            ? accession
+            : `${accession}:${geneRelStart}-${safeRelEnd}`;
+
+        const strandChar = gene.strand === "-" || gene.strand === -1 || gene.strand === "-1" ? "-" : "+";
+        const bedFeatures: Array<Record<string, unknown>> = [
+          {
+            chr: accession,
+            start: Math.max(0, geneRelStart - 1),
+            end: safeRelEnd,
+            name: gene.symbol || accession,
+            score: 1000,
+            strand: strandChar,
+          },
+        ];
+
+        const tracks: Array<Record<string, unknown>> = [
+          {
+            name: `${gene.symbol || "Gene"} Region`,
+            type: "annotation",
+            format: "bed",
+            features: bedFeatures,
+            displayMode: "EXPANDED",
+            color: "#06b6d4",
+            height: 44,
+          },
+        ];
+
+        // Add Transcript / Exon structure track when transcripts are available (e.g. Ensembl)
+        const transcripts = gene.transcripts || gene.visualization?.transcripts || [];
+        if (Array.isArray(transcripts) && transcripts.length > 0 && windowStart >= 1) {
+          const exonFeatures: Array<Record<string, unknown>> = [];
+          for (const tx of transcripts.slice(0, 6)) {
+            const exons = Array.isArray(tx.exons) ? tx.exons : [];
+            if (exons.length > 0) {
+              exons.forEach((ex, idx) => {
+                if (typeof ex.start === "number" && typeof ex.end === "number") {
+                  const exRelStart = ex.start - windowStart;
+                  const exRelEnd = ex.end - windowStart + 1;
+                  if (exRelEnd > 0 && (windowLen === 0 || exRelStart < windowLen)) {
+                    exonFeatures.push({
+                      chr: accession,
+                      start: Math.max(0, exRelStart),
+                      end: Math.max(Math.max(0, exRelStart) + 1, windowLen > 0 ? Math.min(windowLen, exRelEnd) : exRelEnd),
+                      name: `${tx.id || "Transcript"} · Exon ${idx + 1}`,
+                      strand: tx.strand === "-" || tx.strand === -1 ? "-" : "+",
+                    });
+                  }
+                }
+              });
+            } else if (typeof tx.start === "number" && typeof tx.end === "number") {
+              const txRelStart = Math.max(0, tx.start - windowStart);
+              const txRelEnd = Math.max(txRelStart + 1, tx.end - windowStart + 1);
+              exonFeatures.push({
+                chr: accession,
+                start: txRelStart,
+                end: windowLen > 0 ? Math.min(windowLen, txRelEnd) : txRelEnd,
+                name: tx.id || "Transcript",
+                strand: tx.strand === "-" || tx.strand === -1 ? "-" : "+",
+              });
+            }
+          }
+          if (exonFeatures.length > 0) {
+            tracks.push({
+              name: "Transcripts / Exons",
+              type: "annotation",
+              format: "bed",
+              features: exonFeatures,
+              displayMode: "EXPANDED",
+              color: "#6366f1",
+              height: 70,
+            });
+          }
+        }
 
         setLoadingStage(2); // Rendering
+
+        // Ensure container is empty before mounting a fresh IGV instance
+        container.innerHTML = "";
 
         browser = await createBrowserFn(container, {
           loadDefaultGenomes: false,
           genomeList: [],
+          minimumBases: windowLen > 0 ? Math.min(40, Math.max(5, windowLen)) : 20,
           reference: {
-            id: accession!,
+            id: accession,
             name: `${accession} (${gene.symbol || "Sequence"})`,
             fastaURL,
             indexed: false,
@@ -850,13 +1069,20 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           showRuler: true,
           showCenterGuide: true,
           showCursorTrackingGuide: true,
-          tracks: [annotationTrack],
+          tracks,
         });
 
         if (!cancelled) {
           browserInstanceRef.current = browser;
           setLoadingStage(3);
           setStatus("ready");
+          // Notify IGV on the next animation frame so canvas viewports paint with full width
+          requestAnimationFrame(() => {
+            if (!cancelled) {
+              browser?.visibilityChange?.();
+              window.dispatchEvent(new Event("resize"));
+            }
+          });
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -873,18 +1099,21 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     return () => {
       cancelled = true;
       browserInstanceRef.current = null;
+      if (activeBlobUrl) {
+        URL.revokeObjectURL(activeBlobUrl);
+        activeBlobUrl = null;
+      }
       try {
         if (browser?.dispose) {
           browser.dispose();
         } else {
-          // Fallback: clear the container manually to free IGV event listeners
           container.innerHTML = "";
         }
       } catch {
         // Silently ignore teardown errors
       }
     };
-  }, [isSupported, accession, start, end, chromosome, retryKey]);
+  }, [isProtein, isSupported, accession, canUseRemoteNuccore, ensemblId, isChromosomeRef, hasExplicitCoords, start, end, chromosome, localDnaSequence, retryKey]);
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
@@ -952,13 +1181,17 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         />
       )}
 
-      {/* IGV.js mounts here — container needs light background */}
+      {/* IGV.js mounts here — NEVER use display:none while createBrowser runs, or clientWidth===0! */}
       <div className={`igv-browser-wrapper ${status === "ready" ? "igv-glow" : ""}`}>
         <div
           ref={containerRef}
           id="igv-browser-container"
-          className="rounded-lg bg-white text-slate-900 border border-slate-200 dark:border-slate-700 shadow-inner overflow-hidden"
-          style={{ minHeight: "480px", display: status === "ready" ? "block" : "none" }}
+          className={`w-full rounded-lg bg-white text-slate-900 border border-slate-200 dark:border-slate-700 shadow-inner overflow-hidden transition-opacity duration-200 ${
+            status === "ready"
+              ? "opacity-100"
+              : "opacity-0 pointer-events-none h-0 min-h-0 border-0"
+          }`}
+          style={status === "ready" ? { minHeight: "480px" } : { height: 0, overflow: "hidden" }}
         />
       </div>
 
@@ -975,31 +1208,17 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     </>
   );
 
-  // Fullscreen overlay
-  if (isFullscreen) {
-    return (
-      <>
-        {/* Placeholder to maintain layout */}
-        <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 shadow-sm">
-          <SectionHeader />
-          <div className="flex items-center justify-center py-12 text-sm text-slate-400 dark:text-slate-500">
-            <Maximize2 className="h-4 w-4 mr-2" />
-            Genome Browser is in fullscreen mode
-          </div>
-        </section>
-        {/* Fullscreen overlay */}
-        <div className="igv-fullscreen-overlay">
-          <div className="max-w-[1600px] w-full mx-auto flex-1 flex flex-col">
-            {browserContent}
-          </div>
-        </div>
-      </>
-    );
-  }
-
   return (
-    <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 shadow-sm">
-      {browserContent}
+    <section
+      className={
+        isFullscreen
+          ? "igv-fullscreen-overlay"
+          : "rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 shadow-sm"
+      }
+    >
+      <div className={isFullscreen ? "max-w-[1600px] w-full mx-auto flex-1 flex flex-col" : undefined}>
+        {browserContent}
+      </div>
     </section>
   );
 }

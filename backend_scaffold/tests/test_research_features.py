@@ -422,3 +422,79 @@ def test_mock_blast_fallback():
     assert len(hits) >= 3
     assert hits[0]["accession"] == "P01116"
     assert hits[0]["identity_percent"] == 100.0
+
+
+# ── Phase 6: Gene Visualization & IGV Sequence Enrichment Tests ───────────────
+
+def test_ncbi_extract_gene_location_falls_back_to_locationhist_and_strand():
+    from app.clients.ncbi_client import NCBIClient
+
+    client = NCBIClient()
+    item = {
+        "chromosome": "",
+        "genomicinfo": [],
+        "locationhist": [
+            {
+                "chraccver": "NC_000012.12",
+                "chrloc": "12",
+                "chrstart": 25250928,  # minus strand: chrstart > chrstop
+                "chrstop": 25205245,
+            }
+        ],
+    }
+    loc = client._extract_gene_location(item)
+    assert loc["genomic_accession"] == "NC_000012.12"
+    assert loc["chromosome"] == "12"
+    assert loc["start"] == 25205246
+    assert loc["end"] == 25250929
+    assert loc["strand"] == "-"
+
+
+@pytest.mark.asyncio
+async def test_gene_detail_enriches_cached_ncbi_gene_with_sequence_stats(db_session, monkeypatch):
+    repo = GeneRepository(db_session)
+    repo.upsert(
+        {
+            "gene_id": "3845",
+            "symbol": "KRAS",
+            "name": "KRAS proto-oncogene, GTPase",
+            "description": "KRAS proto-oncogene",
+            "organism": "Homo sapiens",
+            "genomic_accession": "NC_000012.12",
+            "accession_version": "NC_000012.12",
+            "chromosome": "12",
+            "start": 25205246,
+            "end": 25205265,
+            "strand": "-",
+            "data_type": "gene",
+        },
+        source="ncbi",
+    )
+    db_session.commit()
+
+    service = GeneService(db_session)
+
+    async def fake_fetch_region(accession, *, start=None, end=None, db="nuccore", strand=None):
+        assert accession == "NC_000012.12"
+        assert start == 25205246
+        assert end == 25205265
+        assert strand == 2
+        return ">NC_000012.12:c25205265-25205246\nATGCGCGCATATGCGCGCAT\n"
+
+    monkeypatch.setattr(service.ncbi_client, "fetch_sequence_fasta_region", fake_fetch_region)
+    detail = await service.get_gene_detail("3845")
+    data = detail["data"]
+    assert data["sequence"] == "ATGCGCGCATATGCGCGCAT"
+    assert data["gc_content"] == 60.0
+    assert data["base_counts"]["G"] == 6
+    assert data["base_counts"]["C"] == 6
+    assert data["visualization"]["location"]["genomic_accession"] == "NC_000012.12"
+
+
+def test_find_local_sequence_ignores_gene_records_on_shared_chromosome(db_session, sample_gene):
+    from app.services.sequence_service import SequenceService
+
+    seq_service = SequenceService(db=db_session)
+    # sample_gene is BRCA1 (data_type='gene') on NC_000017.11; querying NC_000017.11 for IGV
+    # must NOT return BRCA1's partial gene sequence as if it were the entire chromosome 17.
+    assert seq_service._find_local_sequence("NC_000017.11") is None

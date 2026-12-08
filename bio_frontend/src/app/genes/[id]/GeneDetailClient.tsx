@@ -187,6 +187,30 @@ function extractAssembly(gene: Partial<GeneDetail>): string | undefined {
   return undefined;
 }
 
+function computeClientDnaStats(rawSeq?: string): {
+  length: number;
+  base_counts: CountMap;
+  gc_content: number;
+  at_content: number;
+} | null {
+  const seq = cleanSequence(rawSeq);
+  if (!seq || !/^[ACGTURYKMSWBDHVN]+$/.test(seq)) return null;
+  const counts: CountMap = { A: 0, T: 0, G: 0, C: 0, U: 0, N: 0 };
+  for (let i = 0; i < seq.length; i++) {
+    const ch = seq[i];
+    if (ch in counts) counts[ch] += 1;
+    else counts.N += 1;
+  }
+  const gc = counts.G + counts.C;
+  const at = counts.A + counts.T + counts.U;
+  return {
+    length: seq.length,
+    base_counts: counts,
+    gc_content: Number(((gc / seq.length) * 100).toFixed(2)),
+    at_content: Number(((at / seq.length) * 100).toFixed(2)),
+  };
+}
+
 function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
   const geneId = String(gene.gene_id ?? gene.external_id ?? gene.id ?? id);
   const visualization = gene.visualization || {};
@@ -197,11 +221,44 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     ((location as Record<string, unknown>).genomic_accession as string | undefined);
   const accessionVersion = extractAccessionVersion({ ...gene, genomic_accession: genomicAccession });
   const resolvedAssembly = extractAssembly(gene);
+
+  const existingCounts = gene.base_counts || composition.base_counts;
+  const hasNonZeroCounts = Boolean(
+    existingCounts && Object.values(existingCounts).some((v) => Number(v) > 0)
+  );
+  const isProteinRecord =
+    String(gene.data_type || gene.sequence_type || "").toLowerCase().includes("protein") ||
+    String(gene.source || gene.database || "").toLowerCase().includes("uniprot");
+  const fallbackDnaStats =
+    !isProteinRecord && !hasNonZeroCounts
+      ? computeClientDnaStats(gene.sequence || gene.fasta)
+      : null;
+
+  const finalBaseCounts = hasNonZeroCounts ? existingCounts : (fallbackDnaStats?.base_counts || existingCounts);
+  const finalGc =
+    hasNonZeroCounts || (gene.gc_content !== undefined && gene.gc_content !== null && gene.gc_content > 0)
+      ? (gene.gc_content ?? composition.gc_content)
+      : (fallbackDnaStats?.gc_content ?? gene.gc_content ?? composition.gc_content);
+  const finalAt =
+    hasNonZeroCounts || (gene.at_content !== undefined && gene.at_content !== null && gene.at_content > 0)
+      ? (gene.at_content ?? composition.at_content)
+      : (fallbackDnaStats?.at_content ?? gene.at_content ?? composition.at_content);
+  const finalSeqLen =
+    gene.sequence_length ?? composition.sequence_length ?? fallbackDnaStats?.length;
+
   const normalizedVis = {
     ...visualization,
     location: {
       ...location,
       assembly: resolvedAssembly || cleanAssembly(location.assembly),
+      genomic_accession: genomicAccession,
+    },
+    sequence_composition: {
+      ...composition,
+      sequence_length: finalSeqLen,
+      base_counts: finalBaseCounts,
+      gc_content: finalGc,
+      at_content: finalAt,
     },
   };
   return {
@@ -225,11 +282,12 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     aliases: Array.isArray(gene.aliases) ? gene.aliases : [],
     sequence: gene.sequence,
     sequence_type: gene.sequence_type,
-    sequence_length: gene.sequence_length ?? composition.sequence_length,
+    sequence_length: finalSeqLen,
+    sequence_preview: gene.sequence_preview,
     fasta: gene.fasta,
-    base_counts: gene.base_counts || composition.base_counts,
-    gc_content: gene.gc_content ?? composition.gc_content,
-    at_content: gene.at_content ?? composition.at_content,
+    base_counts: finalBaseCounts,
+    gc_content: finalGc,
+    at_content: finalAt,
     transcripts: gene.transcripts || visualization.transcripts || [],
     protein: gene.protein || visualization.protein || null,
     visualization: normalizedVis,
@@ -313,6 +371,13 @@ function mergeGeneDetails(cached: GeneDetail | null, fresh: GeneDetail): GeneDet
     summary: isFreshPlaceholder ? cached.summary : (fresh.summary || cached.summary),
     accession_version: fresh.accession_version || cached.accession_version,
     genomic_accession: fresh.genomic_accession || cached.genomic_accession,
+    chromosome:
+      fresh.chromosome && fresh.chromosome !== "Unknown"
+        ? fresh.chromosome
+        : cached.chromosome || fresh.chromosome,
+    start: fresh.start ?? cached.start,
+    end: fresh.end ?? cached.end,
+    strand: fresh.strand ?? cached.strand,
     assembly: resolvedAssembly,
     genome_assembly: resolvedAssembly,
     taxid: fresh.taxid ?? cached.taxid,
@@ -642,7 +707,13 @@ export default function GeneDetailClient({ id }: { id: string }) {
             )}
 
             {activeTab === "visualization" && (() => {
-              const hasProteinData = Boolean(gene.protein?.sequence || gene.protein?.fasta || gene.protein?.uniprot_id || (cleanSequence(gene.sequence || gene.fasta) && !/^[ACGTUN]+$/.test(cleanSequence(gene.sequence || gene.fasta))));
+              const cleanedPrimary = cleanSequence(gene.sequence || gene.fasta);
+              const hasProteinData = Boolean(
+                gene.protein?.sequence ||
+                gene.protein?.fasta ||
+                gene.protein?.uniprot_id ||
+                (cleanedPrimary && !/^[ACGTURYKMSWBDHVN]+$/.test(cleanedPrimary))
+              );
 
               return (
                 <div className="grid grid-cols-12 gap-6">
@@ -652,11 +723,14 @@ export default function GeneDetailClient({ id }: { id: string }) {
                       <div className="col-span-12 lg:col-span-4"><GcDonut gene={gene} /></div>
                       <div className="col-span-12 lg:col-span-8"><CompositionPanel gene={gene} /></div>
                       <div className="col-span-12"><NucleotideDerivedPanel gene={gene} /></div>
+                      {Array.isArray(gene.transcripts) && gene.transcripts.length > 0 && (
+                        <div className="col-span-12"><TranscriptSection transcripts={gene.transcripts} /></div>
+                      )}
                     </>
                   )}
 
-                  {/* Protein Visualizations */}
-                  {(recordKind === "protein" || recordKind === "gene" || hasProteinData) && (
+                  {/* Protein Visualizations — render only when protein data actually exists */}
+                  {(recordKind === "protein" || hasProteinData) && (
                     <>
                       <div className="col-span-12 lg:col-span-8"><AminoAcidCompositionPanel gene={gene} /></div>
                       <div className="col-span-12 lg:col-span-4"><ProteinMetricsStack gene={gene} /></div>
@@ -664,7 +738,9 @@ export default function GeneDetailClient({ id }: { id: string }) {
                     </>
                   )}
 
-                  <div className="col-span-12"><LocationCard gene={gene} /></div>
+                  {recordKind !== "protein" || (gene.chromosome && gene.chromosome !== "Unknown") ? (
+                    <div className="col-span-12"><LocationCard gene={gene} /></div>
+                  ) : null}
                   <div className="col-span-12"><GenomeBrowser gene={gene} /></div>
                 </div>
               );
@@ -1322,7 +1398,7 @@ function chunkSequenceLines(raw: string, chunkSize = 60): Array<{ pos: number; s
 
 /** Colour-code a sequence string by base type */
 function colorizeSequence(seq: string, kind: "nucleotide" | "protein" | "gene"): React.ReactNode {
-  if (kind === "nucleotide") {
+  if (kind === "nucleotide" || kind === "gene") {
     return seq.split("").map((ch, i) => {
       const cls =
         ch === "A" ? "base-A" :
@@ -1539,12 +1615,40 @@ function GeneSummaryCard({ gene, geneId }: { gene: GeneDetail; geneId: string })
 
 function LocationCard({ gene }: { gene: GeneDetail }) {
   const { t } = useLanguage();
+  const rawChr = gene.chromosome && gene.chromosome.toLowerCase() !== "unknown" ? gene.chromosome.trim() : "";
+  const chrDisplay = rawChr
+    ? rawChr.toLowerCase().startsWith("chr")
+      ? rawChr
+      : `chr${rawChr}`
+    : t("common.unknown");
+  const hasRange = typeof gene.start === "number" && typeof gene.end === "number" && gene.end >= gene.start;
+  const spanBp = hasRange ? gene.end! - gene.start! + 1 : 0;
+  const strandDisplay =
+    gene.strand === "-" || gene.strand === -1 || gene.strand === "-1"
+      ? "−"
+      : gene.strand === "+" || gene.strand === 1 || gene.strand === "1"
+      ? "+"
+      : t("common.unknown");
+
   return (
     <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 shadow-sm">
-      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t("detail.chromosomeLocation")}</h3>
-      <p className="mt-3 font-mono text-sm text-slate-600 dark:text-slate-300">chr{gene.chromosome || "?"}: {formatNumber(gene.start, t("common.unknown"))} — {formatNumber(gene.end, t("common.unknown"))} · strand {gene.strand ?? t("common.unknown")}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t("detail.chromosomeLocation")}</h3>
+        {gene.genomic_accession && (
+          <span className="rounded-full border border-cyan-200 dark:border-cyan-800 bg-cyan-50 dark:bg-cyan-950/40 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">
+            {gene.genomic_accession}
+          </span>
+        )}
+      </div>
+      <p className="mt-3 font-mono text-sm text-slate-600 dark:text-slate-300">
+        {chrDisplay}: {formatNumber(gene.start, t("common.unknown"))} — {formatNumber(gene.end, t("common.unknown"))}
+        {spanBp > 0 ? ` (${formatNumber(spanBp)} bp)` : ""} · strand {strandDisplay}
+      </p>
       <div className="mt-4 h-4 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-        <div className="mx-auto h-4 w-1/3 rounded-full bg-slate-900 dark:bg-cyan-500" title={gene.symbol} />
+        <div
+          className={`mx-auto h-4 rounded-full transition-all ${hasRange ? "w-1/3 bg-slate-900 dark:bg-cyan-500" : "w-1/6 bg-slate-300 dark:bg-slate-700"}`}
+          title={gene.symbol}
+        />
       </div>
       <p className="mt-2.5 text-[10px] font-medium uppercase tracking-[0.07em] text-slate-400 dark:text-slate-500">{t("detail.assembly")}: {gene.assembly || t("common.unknown")}</p>
     </section>

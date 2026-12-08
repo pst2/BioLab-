@@ -40,8 +40,9 @@ class NCBIClient:
 
     # Minimum seconds between NCBI requests (NCBI allows 3/sec without API key,
     # 10/sec with one).  Being conservative avoids the abuse-shtml redirect.
-    _MIN_REQUEST_INTERVAL: float = 0.35
+    _MIN_REQUEST_INTERVAL: float = 0.38
     _last_request_time: float = 0.0
+    _throttle_locks: dict[int, asyncio.Lock] = {}
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Return (and lazily create) the shared async client."""
@@ -92,7 +93,8 @@ class NCBIClient:
             item = result_map.get(gene_id, {})
             if not item:
                 continue
-            genomic_accession = self._extract_gene_genomic_accession(item)
+            loc = self._extract_gene_location(item)
+            genomic_accession = loc["genomic_accession"]
             taxid = self._extract_gene_taxid(item)
             assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
             entry: dict[str, Any] = {
@@ -103,7 +105,14 @@ class NCBIClient:
                     item.get("summary") or item.get("description") or "", 500
                 ),
                 "organism": self._extract_gene_organism(item),
+                "chromosome": loc["chromosome"],
             }
+            if loc["start"] is not None:
+                entry["start"] = loc["start"]
+            if loc["end"] is not None:
+                entry["end"] = loc["end"]
+            if loc["strand"]:
+                entry["strand"] = loc["strand"]
             if genomic_accession:
                 entry["genomic_accession"] = genomic_accession
                 entry["accession_version"] = genomic_accession
@@ -115,7 +124,7 @@ class NCBIClient:
             results.append(entry)
         return results
 
-    async def get_gene_by_id(self, gene_id: str) -> dict[str, Any] | None:
+    async def get_gene_by_id(self, gene_id: str, *, include_sequence: bool = False) -> dict[str, Any] | None:
         """Fetch a single NCBI Gene record by Gene ID (used by the detail page)."""
         gene_id = str(gene_id).strip()
         if not gene_id:
@@ -142,46 +151,15 @@ class NCBIClient:
         other_aliases = item.get("otheraliases") or ""
         aliases = [a.strip() for a in str(other_aliases).split(",") if a.strip()]
 
-        # Parse NC_ chromosome accession and genomic coordinates from genomicinfo for IGV.js
-        # NCBI Gene ESummary returns: {"genomicinfo": [{"chraccver": "NC_000005.10",
-        #                                               "chrstart": 1234567,  ← 0-based
-        #                                               "chrstop":  1245678,  ← 0-based
-        #                                               ...}]}
-        # IMPORTANT: For minus-strand genes, chrstart > chrstop (NCBI quirk).
-        # We always normalise so that gene_start <= gene_end.
-        genomic_accession: str | None = self._extract_gene_genomic_accession(item)
-        gene_start: int | None = None
-        gene_end: int | None = None
-        genomic_info = item.get("genomicinfo")
-        if isinstance(genomic_info, list) and genomic_info:
-            first = genomic_info[0]
-            if isinstance(first, dict):
-                genomic_accession = first.get("chraccver") or genomic_accession
-                raw_start = first.get("chrstart")
-                raw_stop = first.get("chrstop")
-                if raw_start is not None and raw_stop is not None:
-                    try:
-                        s = int(raw_start)
-                        e = int(raw_stop)
-                        # Normalise: always store as min/max so start <= end
-                        gene_start = min(s, e) + 1  # 0-based → 1-based
-                        gene_end = max(s, e) + 1
-                    except (TypeError, ValueError):
-                        pass
-                elif raw_start is not None:
-                    try:
-                        gene_start = int(raw_start) + 1
-                    except (TypeError, ValueError):
-                        pass
-                elif raw_stop is not None:
-                    try:
-                        gene_end = int(raw_stop) + 1
-                    except (TypeError, ValueError):
-                        pass
+        loc = self._extract_gene_location(item)
+        genomic_accession = loc["genomic_accession"]
+        gene_start = loc["start"]
+        gene_end = loc["end"]
+        gene_strand = loc["strand"]
 
         assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
 
-        return {
+        record: dict[str, Any] = {
             "gene_id": str(item.get("uid", gene_id)),
             "symbol": item.get("name") or f"Gene {gene_id}",
             "name": item.get("description") or "",
@@ -189,19 +167,80 @@ class NCBIClient:
             "summary": item.get("summary") or item.get("description") or "",
             "organism": organism,
             "taxid": self._extract_gene_taxid(item),
-            "chromosome": item.get("chromosome") or item.get("maplocation") or "Unknown",
+            "chromosome": loc["chromosome"],
             "assembly": assembly,
             "genome_assembly": assembly,
             "genomic_accession": genomic_accession,
             "accession_version": genomic_accession,
             "start": gene_start,
             "end": gene_end,
+            "strand": gene_strand,
             "aliases": aliases[:30],
             "ncbi_url": f"https://www.ncbi.nlm.nih.gov/gene/{gene_id}",
             "source": "ncbi",
             "data_type": "gene",
             "raw": item,
         }
+
+        if include_sequence:
+            await self.populate_gene_region_sequence(record)
+
+        return record
+
+    async def populate_gene_region_sequence(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Fetch the genomic FASTA slice (or a 25 kb 5'-anchored preview for large genes) so
+        GC content, nucleotide composition, FASTA viewer, and offline IGV fallback work."""
+        genomic_acc = str(record.get("genomic_accession") or "").strip()
+        start = record.get("start")
+        end = record.get("end")
+        if not genomic_acc or start is None or end is None:
+            return record
+        try:
+            s_int = int(start)
+            e_int = int(end)
+        except (TypeError, ValueError):
+            return record
+        if s_int < 1 or e_int < s_int:
+            return record
+
+        gene_span = e_int - s_int + 1
+        record["sequence_length"] = gene_span
+        is_minus = str(record.get("strand") or "") in ("-", "-1")
+        ncbi_strand = 2 if is_minus else 1
+
+        max_full_span = 50_000
+        preview_span = 25_000
+        if gene_span <= max_full_span:
+            fetch_start, fetch_end = s_int, e_int
+            is_preview = False
+        else:
+            if is_minus:
+                fetch_start = max(s_int, e_int - preview_span + 1)
+                fetch_end = e_int
+            else:
+                fetch_start = s_int
+                fetch_end = min(e_int, s_int + preview_span - 1)
+            is_preview = True
+
+        try:
+            fasta_text = await self.fetch_sequence_fasta_region(
+                genomic_acc,
+                start=fetch_start,
+                end=fetch_end,
+                db="nuccore",
+                strand=ncbi_strand,
+            )
+            if fasta_text and fasta_text.lstrip().startswith(">"):
+                seq_lines = [ln.strip() for ln in fasta_text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
+                clean_seq = "".join(seq_lines)
+                if clean_seq:
+                    record["fasta"] = fasta_text
+                    record["sequence"] = clean_seq
+                    if is_preview:
+                        record["sequence_preview"] = True
+        except Exception as exc:
+            logger.warning("Could not fetch region sequence for %s (%s:%s-%s): %s", record.get("symbol"), genomic_acc, fetch_start, fetch_end, exc)
+        return record
 
     async def get_bio_record_by_id(
         self,
@@ -468,7 +507,8 @@ class NCBIClient:
     ) -> dict[str, Any]:
         if data_type == "gene":
             gene_id = str(item.get("uid", record_id))
-            genomic_accession = self._extract_gene_genomic_accession(item)
+            loc = self._extract_gene_location(item)
+            genomic_accession = loc["genomic_accession"]
             assembly = extract_assembly_from_ncbi_gene_item(item, genomic_accession=genomic_accession)
             return {
                 "id": gene_id,
@@ -476,6 +516,10 @@ class NCBIClient:
                 "external_id": gene_id,
                 "genomic_accession": genomic_accession,
                 "accession_version": genomic_accession,
+                "chromosome": loc["chromosome"],
+                "start": loc["start"],
+                "end": loc["end"],
+                "strand": loc["strand"],
                 "assembly": assembly,
                 "genome_assembly": assembly,
                 "taxid": self._extract_gene_taxid(item),
@@ -640,6 +684,7 @@ class NCBIClient:
         start: int | None = None,
         end: int | None = None,
         db: str = "nuccore",
+        strand: int | None = None,
     ) -> str:
         """Fetch a FASTA sequence for a specific genomic region.
 
@@ -656,6 +701,8 @@ class NCBIClient:
             params["seq_start"] = max(1, start)
         if end is not None:
             params["seq_stop"] = end
+        if strand in (1, 2):
+            params["strand"] = strand
         return await self._get_text("efetch.fcgi", params)
 
     async def fetch_sequence_genbank(self, accession: str, db: str = "nuccore") -> str:
@@ -742,16 +789,66 @@ class NCBIClient:
             return int(taxid)
         return None
 
-    def _extract_gene_genomic_accession(self, item: dict[str, Any]) -> str | None:
+    def _extract_gene_location(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Extract genomic_accession, 1-based start/end, strand, and chromosome from
+        NCBI Gene ESummary (`genomicinfo` first, falling back to `locationhist`)."""
+        genomic_accession: str | None = None
+        gene_start: int | None = None
+        gene_end: int | None = None
+        gene_strand: str | None = None
+        chr_from_loc: str | None = None
+
         for field in ("genomicinfo", "locationhist"):
             entries = item.get(field)
-            if isinstance(entries, list):
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        acc = str(entry.get("chraccver") or "").strip()
-                        if acc:
-                            return acc
-        return None
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                acc = str(entry.get("chraccver") or "").strip()
+                if acc and not genomic_accession:
+                    genomic_accession = acc
+                if not chr_from_loc:
+                    chrloc = str(entry.get("chrloc") or "").strip()
+                    if chrloc:
+                        chr_from_loc = chrloc
+                raw_start = entry.get("chrstart")
+                raw_stop = entry.get("chrstop")
+                if gene_start is None and gene_end is None and (raw_start is not None or raw_stop is not None):
+                    try:
+                        if raw_start is not None and raw_stop is not None:
+                            s = int(raw_start)
+                            e = int(raw_stop)
+                            gene_strand = "-" if s > e else "+"
+                            gene_start = min(s, e) + 1
+                            gene_end = max(s, e) + 1
+                        elif raw_start is not None:
+                            gene_start = int(raw_start) + 1
+                        elif raw_stop is not None:
+                            gene_end = int(raw_stop) + 1
+                    except (TypeError, ValueError):
+                        pass
+                if genomic_accession and gene_start is not None and gene_end is not None:
+                    break
+            if genomic_accession and gene_start is not None and gene_end is not None:
+                break
+
+        chromosome = (
+            str(item.get("chromosome") or "").strip()
+            or chr_from_loc
+            or str(item.get("maplocation") or "").strip()
+            or "Unknown"
+        )
+        return {
+            "genomic_accession": genomic_accession,
+            "start": gene_start,
+            "end": gene_end,
+            "strand": gene_strand,
+            "chromosome": chromosome,
+        }
+
+    def _extract_gene_genomic_accession(self, item: dict[str, Any]) -> str | None:
+        return self._extract_gene_location(item)["genomic_accession"]
 
     def _extract_record_accession_version(
         self,
@@ -818,12 +915,20 @@ class NCBIClient:
         return response.text
 
     async def _throttle(self) -> None:
-        """Enforce minimum interval between consecutive NCBI requests."""
-        now = time.monotonic()
-        elapsed = now - NCBIClient._last_request_time
-        if elapsed < self._MIN_REQUEST_INTERVAL:
-            await asyncio.sleep(self._MIN_REQUEST_INTERVAL - elapsed)
-        NCBIClient._last_request_time = time.monotonic()
+        """Enforce minimum interval between consecutive NCBI requests across concurrent coroutines."""
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+        lock = NCBIClient._throttle_locks.get(loop_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            NCBIClient._throttle_locks[loop_id] = lock
+
+        async with lock:
+            now = time.monotonic()
+            elapsed = now - NCBIClient._last_request_time
+            if elapsed < self._MIN_REQUEST_INTERVAL:
+                await asyncio.sleep(self._MIN_REQUEST_INTERVAL - elapsed)
+            NCBIClient._last_request_time = time.monotonic()
 
     async def _request(self, endpoint: str, params: dict[str, Any]) -> httpx.Response:
         url = f"{self.BASE_URL}/{endpoint}"
@@ -845,20 +950,23 @@ class NCBIClient:
                 )
                 response = await client.get(url, params=request_params)
 
-                # Detect NCBI abuse/rate-limit redirect
+                # Detect NCBI abuse/rate-limit redirect or HTTP 429
                 final_url = str(response.url)
-                if "misuse.ncbi.nlm.nih.gov" in final_url or "abuse" in final_url:
+                if "misuse.ncbi.nlm.nih.gov" in final_url or "abuse" in final_url or response.status_code == 429:
                     msg = (
-                        f"NCBI rate-limit detected (redirected to {final_url}). "
+                        f"NCBI rate-limit detected (status={response.status_code}, url={final_url}). "
                         "Consider setting NCBI_API_KEY in .env for higher limits."
                     )
                     logger.warning(msg)
                     if attempt < settings.NCBI_RETRY_COUNT:
-                        # Wait longer before retrying — exponential back-off
-                        wait = 2.0 * (2 ** attempt)
+                        retry_after = response.headers.get("Retry-After")
+                        wait = float(retry_after) if (retry_after and retry_after.isdigit()) else 1.5 * (2 ** attempt)
+                        wait = min(wait, 6.0)
                         logger.info("Waiting %.1fs before NCBI retry…", wait)
                         await asyncio.sleep(wait)
                         continue
+                    if response.status_code == 429:
+                        response.raise_for_status()
                     raise RuntimeError(msg)
 
                 response.raise_for_status()
@@ -875,6 +983,6 @@ class NCBIClient:
                 )
                 if attempt >= settings.NCBI_RETRY_COUNT:
                     raise
-                await asyncio.sleep(0.5 * (2 ** attempt))
+                await asyncio.sleep(0.6 * (2 ** attempt))
 
         raise RuntimeError(f"NCBI request failed after retries: {last_error!r}")

@@ -5,10 +5,26 @@ from typing import Any
 from app.utils.assembly import extract_genome_assembly
 
 
+_PROTEIN_ONLY_CHARS = frozenset("EFILPQXZ")
+
+
 def clean_sequence(sequence: str | None) -> str:
     if not sequence:
         return ""
-    return "".join(ch for ch in str(sequence).upper() if ch.isalpha())
+    lines = [ln for ln in str(sequence).splitlines() if not ln.strip().startswith(">")]
+    return "".join(ch for ch in "".join(lines).upper() if ch.isalpha())
+
+
+def is_likely_protein(sequence: str | None, record: dict[str, Any] | None = None) -> bool:
+    if record:
+        dt = str(record.get("data_type") or record.get("sequence_type") or "").lower()
+        src = str(record.get("source") or record.get("database") or "").lower()
+        if "protein" in dt or "uniprot" in src:
+            return True
+    seq = clean_sequence(sequence)
+    if not seq:
+        return False
+    return any(ch in _PROTEIN_ONLY_CHARS for ch in seq)
 
 
 def sequence_stats(sequence: str | None) -> dict[str, Any]:
@@ -16,7 +32,7 @@ def sequence_stats(sequence: str | None) -> dict[str, Any]:
     counts = {base: seq.count(base) for base in ["A", "T", "G", "C", "U", "N"]}
     length = len(seq)
     gc = counts["G"] + counts["C"]
-    at = counts["A"] + counts["T"]
+    at = counts["A"] + counts["T"] + counts["U"]
     return {
         "sequence_length": length,
         "base_counts": counts,
@@ -36,7 +52,17 @@ def wrap_fasta(header: str, sequence: str | None, line_width: int = 70) -> str:
 
 def build_gene_visualization(record: dict[str, Any]) -> dict[str, Any]:
     sequence = clean_sequence(record.get("sequence"))
-    stats = sequence_stats(sequence)
+    protein_mode = is_likely_protein(sequence, record)
+    stats = (
+        {"sequence_length": len(sequence), "base_counts": {}, "gc_content": None, "at_content": None}
+        if protein_mode
+        else sequence_stats(sequence)
+    )
+    existing_len = _safe_int(record.get("sequence_length"))
+    if record.get("sequence_preview") and existing_len and existing_len > (stats.get("sequence_length") or 0):
+        stats["analyzed_length"] = stats["sequence_length"]
+        stats["sequence_length"] = existing_len
+
     start = _safe_int(record.get("start"))
     end = _safe_int(record.get("end"))
     if start is not None and end is not None and start > end:
@@ -54,7 +80,7 @@ def build_gene_visualization(record: dict[str, Any]) -> dict[str, Any]:
             "end": end,
             "strand": record.get("strand"),
             "assembly": resolved_assembly,
-            # NC_/NW_/NZ_ accession for IGV.js — may be None for non-NCBI records
+            # NC_/NW_/NZ_ or INSDC accession for IGV.js — may be None for non-NCBI records
             "genomic_accession": record.get("genomic_accession") or None,
         },
         "sequence_composition": stats,
@@ -75,15 +101,22 @@ def enrich_with_sequence_fields(record: dict[str, Any], *, sequence_type: str = 
         record["assembly"] = resolved_assembly
         record["genome_assembly"] = resolved_assembly
 
-    sequence = clean_sequence(record.get("sequence"))
+    sequence = clean_sequence(record.get("sequence") or record.get("fasta"))
     if sequence:
-        stats = sequence_stats(sequence)
-        record.setdefault("sequence_type", sequence_type)
+        protein_mode = is_likely_protein(sequence, record)
+        existing_len = _safe_int(record.get("sequence_length"))
+        record.setdefault("sequence_type", "protein" if protein_mode else sequence_type)
         record["sequence"] = sequence
-        record["sequence_length"] = stats["sequence_length"]
-        record["base_counts"] = stats["base_counts"]
-        record["gc_content"] = stats["gc_content"]
-        record["at_content"] = stats["at_content"]
+        if record.get("sequence_preview") and existing_len and existing_len > len(sequence):
+            record["sequence_length"] = existing_len
+        else:
+            record["sequence_length"] = len(sequence)
+
+        if not protein_mode:
+            stats = sequence_stats(sequence)
+            record["base_counts"] = stats["base_counts"]
+            record["gc_content"] = stats["gc_content"]
+            record["at_content"] = stats["at_content"]
         header = f"{record.get('gene_id') or record.get('id') or 'sequence'} {record.get('symbol') or ''} {record.get('organism') or ''}".strip()
         record["fasta"] = record.get("fasta") or wrap_fasta(header, sequence)
     record["visualization"] = build_gene_visualization(record)

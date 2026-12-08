@@ -184,28 +184,66 @@ class GeneService(BaseSearchService):
                 external_used=False,
             )
 
+    def _clean_lookup_id(self, raw_id: str) -> str:
+        """Normalize IDs coming from search or BLAST hits (e.g. 'sp|P04637|P53_HUMAN' or 'EMBL:MK570060')."""
+        gid = str(raw_id or "").strip()
+        if "|" in gid:
+            parts = [p.strip() for p in gid.split("|") if p.strip()]
+            if len(parts) >= 2 and parts[0].lower() in ("sp", "tr", "gb", "emb", "dbj", "ref", "gi"):
+                return parts[1]
+        if ":" in gid:
+            prefix, rest = gid.split(":", 1)
+            if prefix.upper() in ("UNIPROT", "UNIPROTKB", "EMBL", "GENBANK", "REFSEQ", "ENSEMBL", "NCBI"):
+                return rest.strip()
+        return gid
+
     async def _get_gene_detail_inner(self, gene_id: str):
+        gene_id = self._clean_lookup_id(gene_id)
         # 1. Try local DB first, then enrich the cached provider payload when possible.
         local = self.gene_repo.get_by_gene_id(gene_id)
         is_placeholder = False
+        is_known_ncbi_gene = False
         if local:
-            has_data = bool(local.get("sequence") or local.get("fasta"))
-            data_type = str(local.get("data_type") or "gene").lower()
+            working = dict(local)
+            has_data = bool(working.get("sequence") or working.get("fasta"))
+            data_type = str(working.get("data_type") or "gene").lower()
+            source = str(working.get("source") or working.get("database") or "").lower()
+            is_known_ncbi_gene = data_type == "gene" and source in ("ncbi", "local_reference", "local_db") and str(working.get("gene_id") or gene_id).isdigit()
 
-            # Ensure genomic_accession is populated for nucleotide/protein records if symbol or accession looks valid
-            if not local.get("genomic_accession") and data_type in ("nucleotide", "protein"):
-                acc_cand = local.get("accession_version") or local.get("symbol") or local.get("accession") or local.get("caption")
-                if acc_cand and any(ch.isalpha() for ch in str(acc_cand)) and any(ch.isdigit() for ch in str(acc_cand)):
-                    local["genomic_accession"] = str(acc_cand)
+            # Ensure genomic_accession and start/end are populated for nucleotide/protein records
+            if data_type in ("nucleotide", "protein"):
+                if not working.get("genomic_accession") and data_type == "nucleotide":
+                    raw_obj = working.get("raw") if isinstance(working.get("raw"), dict) else {}
+                    acc_cand = (
+                        working.get("accession_version")
+                        or raw_obj.get("accessionversion")
+                        or working.get("symbol")
+                        or working.get("accession")
+                        or working.get("caption")
+                        or raw_obj.get("caption")
+                    )
+                    if acc_cand and any(ch.isalpha() for ch in str(acc_cand)) and any(ch.isdigit() for ch in str(acc_cand)):
+                        working["genomic_accession"] = str(acc_cand).strip()
+                seq_str = str(working.get("sequence") or "")
+                seq_len_val = working.get("sequence_length") or (len(seq_str) if seq_str else None)
+                if data_type == "nucleotide" and seq_len_val:
+                    if working.get("start") is None:
+                        working["start"] = 1
+                    if working.get("end") is None:
+                        working["end"] = int(seq_len_val)
 
             is_placeholder = (
-                local.get("description") in ("No local gene record found.", "", None)
+                working.get("description") in ("No local gene record found.", "", None)
                 and not has_data
             )
 
-            # Try to enrich local record
-            enriched = await self._enrich_detail_record(local)
-            has_enriched_data = bool(enriched.get("sequence") or enriched.get("fasta"))
+            # Try to enrich local record (fetches coordinates + sequence for unenriched gene rows too)
+            enriched = await self._enrich_detail_record(working)
+            has_enriched_data = bool(
+                enriched.get("sequence")
+                or enriched.get("fasta")
+                or (enriched.get("genomic_accession") and enriched.get("start") is not None and enriched.get("end") is not None)
+            )
 
             if has_enriched_data or has_data:
                 if enriched != local:
@@ -221,8 +259,7 @@ class GeneService(BaseSearchService):
                     mode="local_first",
                     external_used=bool(enriched.get("sequence") or enriched.get("fasta") or enriched.get("visualization")),
                 )
-            # If local record exists but lacks sequence, don't stop here.
-            # Continue below to fetch full data from external providers (NCBI/providers).
+            # If local record exists but still lacks coordinates & sequence, continue below.
 
         # 2. If the detail ID is clearly from a fallback provider, query that provider directly.
         provider_detail = await self._fetch_provider_detail(gene_id)
@@ -243,11 +280,16 @@ class GeneService(BaseSearchService):
 
         # 3. Import from NCBI Gene DB. If the ID is a numeric UID that belongs to
         #    a nucleotide or protein record (not a gene record), gene lookup returns
-        #    None. In that case fall through to step 3b.
+        #    None. In that case fall through to step 3b (unless already known to be an NCBI Gene ID).
         external_gene: dict | None = None
         try:
             external_gene = await self.ncbi_client.get_gene_by_id(gene_id)
             if external_gene:
+                if not external_gene.get("sequence") and not external_gene.get("fasta"):
+                    try:
+                        await self.ncbi_client.populate_gene_region_sequence(external_gene)
+                    except Exception:
+                        pass
                 external_gene = await self._ensure_assembly(external_gene)
                 external_gene = enrich_with_sequence_fields(external_gene)
                 self.gene_repo.upsert(external_gene, source="ncbi")
@@ -267,11 +309,15 @@ class GeneService(BaseSearchService):
             pass
 
         # 3b. The UID/accession may belong to a nuccore or protein record rather than
-        #     the gene database. Try those databases as a fallback before giving up.
+        #     the gene database. Skip this for numeric IDs already known to be NCBI Gene records
+        #     so a transient NCBI 429 never replaces a Gene record with a random nuccore GI.
         looks_like_accession = (
-            gene_id.isdigit()
-            or (any(ch.isdigit() for ch in gene_id) and any(ch.isalpha() for ch in gene_id))
-            or not any(ch.isalpha() for ch in gene_id)
+            not is_known_ncbi_gene
+            and (
+                gene_id.isdigit()
+                or (any(ch.isdigit() for ch in gene_id) and any(ch.isalpha() for ch in gene_id))
+                or not any(ch.isalpha() for ch in gene_id)
+            )
         )
         if looks_like_accession:
             try:
@@ -374,28 +420,38 @@ class GeneService(BaseSearchService):
         has_real_data = bool(record.get("fasta") or record.get("sequence"))
         record_data_type = str(record.get("data_type") or "gene").lower()
 
-        missing_igv_data = (
-            source == "ncbi"
+        is_ncbi_gene = (
+            source in ("ncbi", "local_db", "local_reference", "")
             and record_data_type == "gene"
             and record_id.isdigit()
-            and (not record.get("genomic_accession") or not record.get("accession_version"))
+        )
+        missing_coords = (
+            not record.get("genomic_accession")
+            or record.get("start") is None
+            or record.get("end") is None
         )
 
-        if missing_igv_data and has_real_data:
-            try:
-                fresh = await self.ncbi_client.get_gene_by_id(record_id)
-                if fresh and fresh.get("genomic_accession"):
-                    record = {
-                        **record,
-                        "genomic_accession": fresh["genomic_accession"],
-                        "accession_version": fresh.get("accession_version") or fresh["genomic_accession"],
-                        "taxid": fresh.get("taxid") or record.get("taxid"),
-                        "start": fresh.get("start") or record.get("start"),
-                        "end": fresh.get("end") or record.get("end"),
-                        "chromosome": fresh.get("chromosome") or record.get("chromosome"),
-                    }
-            except Exception:
-                pass
+        if is_ncbi_gene and (missing_coords or not has_real_data):
+            if missing_coords:
+                try:
+                    fresh = await self.ncbi_client.get_gene_by_id(record_id)
+                    if fresh:
+                        merged_gene = {**record}
+                        for k, v in fresh.items():
+                            if v is not None and v != "" and v != "Unknown":
+                                merged_gene[k] = v
+                            elif k not in merged_gene:
+                                merged_gene[k] = v
+                        record = merged_gene
+                        has_real_data = bool(record.get("fasta") or record.get("sequence"))
+                except Exception:
+                    pass
+            if not has_real_data and record.get("genomic_accession") and record.get("start") is not None and record.get("end") is not None:
+                try:
+                    record = await self.ncbi_client.populate_gene_region_sequence(dict(record))
+                    has_real_data = bool(record.get("fasta") or record.get("sequence"))
+                except Exception:
+                    pass
 
         _s = record.get("start")
         _e = record.get("end")
