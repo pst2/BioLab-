@@ -56,14 +56,37 @@ class EnsemblProvider(GeneProvider):
     async def _lookup_symbol(self, symbol: str, species: str) -> list[GeneResult]:
         url = f"{ENSEMBL_REST_URL}/lookup/symbol/{species}/{symbol}"
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        timeout = httpx.Timeout(6.0, connect=2.0)
+        timeout = httpx.Timeout(8.0, connect=2.5)
         async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             response = await client.get(url, params={"expand": 1})
-        if response.status_code == 404:
-            return []
+            if response.status_code == 200:
+                data = response.json()
+                return [self._normalize_result(data, species, fallback_symbol=symbol)]
+
+            # Ensembl returns 400 (or 404) when the queried symbol is a synonym/alias (e.g. "hsp70" -> HSPA1A/HSPA1B)
+            if response.status_code in {400, 404}:
+                xref_resp = await client.get(
+                    f"{ENSEMBL_REST_URL}/xrefs/symbol/{species}/{symbol}",
+                    params={"object_type": "gene"},
+                )
+                if xref_resp.status_code in {400, 404}:
+                    return []
+                xref_resp.raise_for_status()
+                xrefs = xref_resp.json()
+                gene_ids = [
+                    str(item.get("id")).strip()
+                    for item in (xrefs if isinstance(xrefs, list) else [])
+                    if isinstance(item, dict) and str(item.get("id") or "").startswith("ENS")
+                ][:5]
+                results: list[GeneResult] = []
+                for gid in gene_ids:
+                    item_resp = await client.get(f"{ENSEMBL_REST_URL}/lookup/id/{gid}")
+                    if item_resp.status_code == 200:
+                        results.append(self._normalize_result(item_resp.json(), species, fallback_symbol=symbol))
+                return results
+
         response.raise_for_status()
-        data = response.json()
-        return [self._normalize_result(data, species, fallback_symbol=symbol)]
+        return []
 
     async def _lookup_id(self, ensembl_id: str, species: str) -> list[GeneResult]:
         detail = await self.get_detail(ensembl_id, organism=species)
@@ -95,7 +118,7 @@ class EnsemblProvider(GeneProvider):
                 sequence = seq_response.text.strip()
 
         record = self._normalize_result(data, species, fallback_symbol=ensembl_id)
-        record.update(self._extract_location_and_transcripts(data))
+        record.update(self._extract_location_and_transcripts(data, species=species))
         if sequence:
             record["sequence"] = sequence
             record["sequence_type"] = "genomic"
@@ -113,7 +136,7 @@ class EnsemblProvider(GeneProvider):
             return SPECIES_ALIASES[value]
         return value.replace(" ", "_")
 
-    def _extract_location_and_transcripts(self, data: dict) -> dict:
+    def _extract_location_and_transcripts(self, data: dict, species: str | None = None) -> dict:
         transcripts = []
         for transcript in data.get("Transcript") or data.get("transcripts") or []:
             exons = []

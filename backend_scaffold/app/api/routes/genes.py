@@ -58,7 +58,8 @@ async def search_genes(
 async def get_gene_detail(
     request: Request,
     gene_id: str,
+    refresh: bool = Query(default=False, description="Force re-enrichment of coordinates and sequence from external providers."),
     db: Session = Depends(get_db),
 ):
     service = GeneService(db)
-    return await service.get_gene_detail(gene_id)
+    return await service.get_gene_detail(gene_id, refresh=refresh)

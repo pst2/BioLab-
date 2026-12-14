@@ -17,6 +17,10 @@ from app.utils.assembly import (
 
 logger = logging.getLogger(__name__)
 
+
+class NCBIRateLimitError(RuntimeError):
+    """Raised when NCBI redirects to abuse.shtml or returns HTTP 429."""
+
 # ----------------------------------------------------------------------- #
 # Shared async client                                                       #
 #                                                                           #
@@ -74,6 +78,7 @@ class NCBIClient:
             "term": keyword,
             "retmode": "json",
             "retmax": settings.NCBI_RETMAX,
+            "sort": "relevance",
         }
         search_data = await self._get_json("esearch.fcgi", search_params)
         id_list: list[str] = search_data.get("esearchresult", {}).get("idlist", [])
@@ -147,6 +152,17 @@ class NCBIClient:
         if not item or "error" in item:
             return None
 
+        # If this Gene ID was merged/replaced into a newer active Gene ID (currentid), follow it
+        current_id = str(item.get("currentid") or "").strip()
+        if current_id and current_id.isdigit() and current_id != str(item.get("uid", gene_id)) and not item.get("genomicinfo"):
+            try:
+                replaced_data = await self._get_json("esummary.fcgi", {"db": "gene", "id": current_id, "retmode": "json"})
+                replaced_item = replaced_data.get("result", {}).get(current_id, {})
+                if isinstance(replaced_item, dict) and replaced_item and "error" not in replaced_item:
+                    item = replaced_item
+            except Exception:
+                pass
+
         organism = self._extract_gene_organism(item)
         other_aliases = item.get("otheraliases") or ""
         aliases = [a.strip() for a in str(other_aliases).split(",") if a.strip()]
@@ -183,9 +199,284 @@ class NCBIClient:
         }
 
         if include_sequence:
+            if not record.get("genomic_accession") or record.get("start") is None or record.get("end") is None:
+                await self.resolve_missing_gene_locus(record)
             await self.populate_gene_region_sequence(record)
 
         return record
+
+    async def resolve_missing_gene_locus(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Resolve genomic_accession, start, end, strand (and fallback transcript/protein)
+        for prokaryotic WGS (NZ_*), viral, organellar, or unplaced NCBI Gene records where
+        `esummary` leaves `genomicinfo` and `locationhist` empty (e.g. V3T34_RS05180, AC24QN_RS19890)."""
+        if record.get("genomic_accession") and record.get("start") is not None and record.get("end") is not None:
+            return record
+
+        gene_id = str(record.get("gene_id") or "").strip()
+        symbol = str(record.get("symbol") or "").strip()
+        organism = str(record.get("organism") or "").strip()
+        aliases = [str(a).strip() for a in (record.get("aliases") or []) if str(a).strip()]
+
+        transcript_acc: str | None = None
+        protein_acc: str | None = None
+
+        # Stage 1: Parse Entrezgene XML (efetch db=gene retmode=xml) — works for NZ_* prokaryotic
+        # contigs, plasmids, viral genomes, and draft scaffolds (~4 KB XML).
+        if gene_id and gene_id.isdigit():
+            try:
+                xml_text = await self._get_text(
+                    "efetch.fcgi",
+                    {"db": "gene", "id": gene_id, "retmode": "xml"},
+                )
+                parsed_xml = self._parse_entrezgene_xml_locus(xml_text)
+                if parsed_xml.get("genomic_accession") and parsed_xml.get("start") and parsed_xml.get("end"):
+                    record["genomic_accession"] = parsed_xml["genomic_accession"]
+                    record["accession_version"] = record.get("accession_version") or parsed_xml["genomic_accession"]
+                    record["start"] = parsed_xml["start"]
+                    record["end"] = parsed_xml["end"]
+                    if parsed_xml.get("strand"):
+                        record["strand"] = parsed_xml["strand"]
+                    if parsed_xml.get("assembly") and not record.get("assembly"):
+                        record["assembly"] = parsed_xml["assembly"]
+                        record["genome_assembly"] = parsed_xml["assembly"]
+                    return record
+                transcript_acc = parsed_xml.get("transcript_accession")
+                protein_acc = parsed_xml.get("protein_accession")
+            except NCBIRateLimitError:
+                return record
+            except Exception as exc:
+                logger.warning("Entrezgene XML locus fallback failed for gene_id=%s: %s", gene_id, exc)
+
+        # Stage 2: Search nuccore by locus_tag / gene symbol + organism and parse compact Feature Table
+        if symbol and not symbol.lower().startswith("gene "):
+            nuccore_queries: list[str] = [f'"{symbol}"[Locus Tag]']
+            for alias in aliases[:2]:
+                if "_" in alias and alias != symbol:
+                    nuccore_queries.append(f'"{alias}"[Locus Tag]')
+            if organism and organism.lower() != "unknown":
+                nuccore_queries.append(f'"{symbol}"[Gene Name] AND "{organism}"[Organism]')
+
+            for term in nuccore_queries:
+                try:
+                    nuc_ids = await self._esearch_ids(database="nuccore", term=term, retmax=2)
+                    if not nuc_ids:
+                        continue
+                    nuc_summary = await self._get_json(
+                        "esummary.fcgi",
+                        {"db": "nuccore", "id": ",".join(nuc_ids), "retmode": "json"},
+                    )
+                    res_map = nuc_summary.get("result", {})
+                    for nid in nuc_ids:
+                        n_item = res_map.get(str(nid), {})
+                        if not isinstance(n_item, dict) or not n_item:
+                            continue
+                        acc_ver = self._extract_record_accession_version(n_item, fallback=str(nid)) or str(n_item.get("caption") or "").strip()
+                        if not acc_ver or acc_ver.isdigit():
+                            continue
+                        slen = int(n_item.get("slen") or 0)
+
+                        # Standalone transcript (NM_/XM_/NR_/XR_) -> use full record directly
+                        if acc_ver.upper().startswith(("NM_", "XM_", "NR_", "XR_")) and slen > 0:
+                            record["genomic_accession"] = acc_ver
+                            record["accession_version"] = record.get("accession_version") or acc_ver
+                            record["start"] = 1
+                            record["end"] = slen
+                            return record
+
+                        # Contig / chromosome -> parse compact Feature Table (rettype=ft)
+                        ft_text = await self._get_text(
+                            "efetch.fcgi",
+                            {"db": "nuccore", "id": acc_ver, "rettype": "ft", "retmode": "text"},
+                        )
+                        ft_loc = self._parse_feature_table_locus(
+                            ft_text,
+                            gene_id=gene_id,
+                            names=[symbol, *aliases],
+                        )
+                        if ft_loc:
+                            record["genomic_accession"] = acc_ver
+                            record["accession_version"] = record.get("accession_version") or acc_ver
+                            record["start"] = ft_loc["start"]
+                            record["end"] = ft_loc["end"]
+                            record["strand"] = ft_loc["strand"]
+                            return record
+
+                        # Small single-gene nucleotide record (<= 15 kb)
+                        if 0 < slen <= 15_000:
+                            record["genomic_accession"] = acc_ver
+                            record["accession_version"] = record.get("accession_version") or acc_ver
+                            record["start"] = 1
+                            record["end"] = slen
+                            return record
+                except NCBIRateLimitError:
+                    return record
+                except Exception as exc:
+                    logger.debug("Nuccore locus_tag fallback failed for term=%s: %s", term, exc)
+
+        # Stage 3: Fallback to transcript or protein product found in Entrezgene XML
+        if transcript_acc:
+            try:
+                fasta_text = await self.fetch_sequence_fasta(transcript_acc, db="nuccore")
+                if fasta_text and fasta_text.lstrip().startswith(">"):
+                    seq_lines = [ln.strip() for ln in fasta_text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
+                    clean_seq = "".join(seq_lines)
+                    if clean_seq:
+                        record["genomic_accession"] = transcript_acc
+                        record["accession_version"] = record.get("accession_version") or transcript_acc
+                        record["start"] = 1
+                        record["end"] = len(clean_seq)
+                        record["sequence_length"] = len(clean_seq)
+                        record["fasta"] = fasta_text
+                        record["sequence"] = clean_seq
+                        return record
+            except Exception:
+                pass
+
+        if protein_acc and not record.get("protein"):
+            try:
+                prot_fasta = await self.fetch_sequence_fasta(protein_acc, db="protein")
+                if prot_fasta and prot_fasta.lstrip().startswith(">"):
+                    header_ln = prot_fasta.splitlines()[0].lstrip(">").strip()
+                    p_seq = "".join(
+                        ln.strip() for ln in prot_fasta.splitlines() if ln.strip() and not ln.lstrip().startswith(">")
+                    )
+                    if p_seq:
+                        record["accession_version"] = record.get("accession_version") or protein_acc
+                        record["protein"] = {
+                            "uniprot_id": protein_acc,
+                            "name": record.get("name") or header_ln,
+                            "length": len(p_seq),
+                            "function": record.get("summary") or record.get("description") or "",
+                            "sequence": p_seq,
+                            "fasta": prot_fasta,
+                            "features": [],
+                        }
+            except Exception:
+                pass
+
+        return record
+
+    def _parse_entrezgene_xml_locus(self, xml_text: str) -> dict[str, Any]:
+        """Extract genomic contig accession, 1-based start/end, strand, assembly, and product
+        accessions from NCBI Entrezgene XML."""
+        out: dict[str, Any] = {}
+        if not xml_text or "<Entrezgene" not in xml_text:
+            return out
+        try:
+            try:
+                from lxml import etree
+            except ImportError:
+                import xml.etree.ElementTree as etree
+            root = etree.fromstring(xml_text.encode("utf-8"))
+        except Exception as exc:
+            logger.debug("Failed to parse Entrezgene XML: %s", exc)
+            return out
+
+        asm_match = re.search(r"\b(GC[FA]_\d+\.\d+)\b", xml_text)
+        if asm_match:
+            out["assembly"] = clean_assembly_value(asm_match.group(1))
+
+        # Walk Gene-commentary blocks inside Entrezgene_locus first, then full document
+        locus_nodes = root.findall(".//Entrezgene_locus//Gene-commentary")
+        all_nodes = locus_nodes + [n for n in root.findall(".//Gene-commentary") if n not in locus_nodes]
+
+        for node in all_nodes:
+            acc_el = node.find("./Gene-commentary_accession")
+            if acc_el is None or not acc_el.text:
+                continue
+            acc_base = acc_el.text.strip()
+            ver_el = node.find("./Gene-commentary_version")
+            ver = ver_el.text.strip() if (ver_el is not None and ver_el.text) else ""
+            full_acc = f"{acc_base}.{ver}" if (ver and "." not in acc_base) else acc_base
+
+            upper_acc = full_acc.upper()
+            if upper_acc.startswith(("NM_", "XM_", "NR_", "XR_")) and not out.get("transcript_accession"):
+                out["transcript_accession"] = full_acc
+            elif upper_acc.startswith(("NP_", "XP_", "WP_", "YP_")) and not out.get("protein_accession"):
+                out["protein_accession"] = full_acc
+
+            # Check direct Seq-interval under Gene-commentary_seqs
+            if not out.get("genomic_accession") and not upper_acc.startswith(("NP_", "XP_", "WP_", "YP_")):
+                intervals = node.findall("./Gene-commentary_seqs//Seq-interval")
+                if intervals:
+                    starts: list[int] = []
+                    ends: list[int] = []
+                    strand_val: str | None = None
+                    for iv in intervals:
+                        f_el = iv.find("./Seq-interval_from")
+                        t_el = iv.find("./Seq-interval_to")
+                        if f_el is not None and f_el.text and t_el is not None and t_el.text:
+                            try:
+                                s = int(f_el.text.strip())
+                                e = int(t_el.text.strip())
+                                starts.append(min(s, e) + 1)
+                                ends.append(max(s, e) + 1)
+                                st_el = iv.find(".//Na-strand")
+                                st_attr = st_el.get("value") if st_el is not None else None
+                                if st_attr == "minus" or s > e:
+                                    strand_val = "-"
+                                elif st_attr == "plus" and strand_val is None:
+                                    strand_val = "+"
+                            except ValueError:
+                                continue
+                    if starts and ends:
+                        out["genomic_accession"] = full_acc
+                        out["start"] = min(starts)
+                        out["end"] = max(ends)
+                        out["strand"] = strand_val or "+"
+                        break
+
+        return out
+
+    def _parse_feature_table_locus(
+        self,
+        ft_text: str,
+        *,
+        gene_id: str | None = None,
+        names: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Parse NCBI 5-column Feature Table (`rettype=ft`) to locate a gene/CDS interval
+        matching `GeneID:{gene_id}` or `locus_tag` / `old_locus_tag` / `gene`."""
+        if not ft_text:
+            return None
+        target_gid = f"geneid:{gene_id}".lower() if gene_id else ""
+        target_names = {n.strip().lower() for n in (names or []) if n and n.strip()}
+
+        cur_start: int | None = None
+        cur_end: int | None = None
+        cur_strand: str = "+"
+        cur_matched = False
+
+        for raw_line in ft_text.splitlines():
+            if not raw_line or raw_line.startswith(">"):
+                continue
+            if not raw_line[0].isspace():
+                if cur_matched and cur_start is not None and cur_end is not None:
+                    return {"start": cur_start, "end": cur_end, "strand": cur_strand}
+                parts = raw_line.split("\t")
+                if len(parts) >= 3:
+                    p1_str = parts[0].lstrip("<>").strip()
+                    p2_str = parts[1].lstrip("<>").strip()
+                    if p1_str.isdigit() and p2_str.isdigit():
+                        p1, p2 = int(p1_str), int(p2_str)
+                        cur_strand = "-" if p1 > p2 else "+"
+                        cur_start, cur_end = min(p1, p2), max(p1, p2)
+                        cur_matched = False
+                    else:
+                        cur_start = cur_end = None
+            elif cur_start is not None:
+                parts = [p for p in raw_line.split("\t") if p != ""]
+                if len(parts) >= 2:
+                    q_key = parts[0].strip().lower()
+                    q_val = parts[1].strip().lower()
+                    if target_gid and q_key == "db_xref" and q_val == target_gid:
+                        cur_matched = True
+                    elif q_key in ("locus_tag", "old_locus_tag", "gene") and q_val in target_names:
+                        cur_matched = True
+
+        if cur_matched and cur_start is not None and cur_end is not None:
+            return {"start": cur_start, "end": cur_end, "strand": cur_strand}
+        return None
 
     async def populate_gene_region_sequence(self, record: dict[str, Any]) -> dict[str, Any]:
         """Fetch the genomic FASTA slice (or a 25 kb 5'-anchored preview for large genes) so
@@ -432,6 +723,8 @@ class NCBIClient:
             "retmode": "json",
             "retmax": retmax or settings.NCBI_RETMAX,
         }
+        if database in ("gene", "nuccore", "protein"):
+            search_params["sort"] = "relevance"
         search_data = await self._get_json("esearch.fcgi", search_params)
         ids = search_data.get("esearchresult", {}).get("idlist", [])
         return [str(item) for item in ids if str(item).strip()]
@@ -732,18 +1025,12 @@ class NCBIClient:
             queries.append(f"{acc_clean}[Assembly Accession]")
         if taxid is not None and str(taxid).strip().isdigit():
             tid = str(taxid).strip()
-            queries.append(
-                f'txid{tid}[Organism:exp] AND ("reference genome"[Filter] OR "representative genome"[Filter]) AND latest[Filter]'
-            )
             queries.append(f"txid{tid}[Organism:exp] AND latest[Filter]")
-        org_clean = clean_assembly_value(organism)
-        if org_clean:
-            queries.append(
-                f'"{org_clean}"[Organism] AND ("reference genome"[Filter] OR "representative genome"[Filter]) AND latest[Filter]'
-            )
+        elif clean_assembly_value(organism):
+            org_clean = clean_assembly_value(organism)
             queries.append(f'"{org_clean}"[Organism] AND latest[Filter]')
 
-        for term in queries:
+        for term in queries[:2]:
             try:
                 ids = await self._esearch_ids(database="assembly", term=term, retmax=1)
                 if not ids:
@@ -760,6 +1047,9 @@ class NCBIClient:
                     return asm_name
                 if asm_acc:
                     return asm_acc
+            except NCBIRateLimitError:
+                # Fail fast if NCBI is actively rate-limiting so detail pages don't stall
+                break
             except Exception:
                 continue
         return None
@@ -952,22 +1242,25 @@ class NCBIClient:
 
                 # Detect NCBI abuse/rate-limit redirect or HTTP 429
                 final_url = str(response.url)
-                if "misuse.ncbi.nlm.nih.gov" in final_url or "abuse" in final_url or response.status_code == 429:
+                is_abuse_redirect = "misuse.ncbi.nlm.nih.gov" in final_url or "abuse" in final_url
+                if is_abuse_redirect or response.status_code == 429:
                     msg = (
                         f"NCBI rate-limit detected (status={response.status_code}, url={final_url}). "
                         "Consider setting NCBI_API_KEY in .env for higher limits."
                     )
                     logger.warning(msg)
+                    # An abuse.shtml redirect is an IP-level cooldown that immediate retries only worsen;
+                    # fail fast so fallback providers (Ensembl / UniProt / BV-BRC / cache) take over quickly.
+                    if is_abuse_redirect:
+                        raise NCBIRateLimitError(msg)
                     if attempt < settings.NCBI_RETRY_COUNT:
                         retry_after = response.headers.get("Retry-After")
-                        wait = float(retry_after) if (retry_after and retry_after.isdigit()) else 1.5 * (2 ** attempt)
-                        wait = min(wait, 6.0)
+                        wait = float(retry_after) if (retry_after and retry_after.isdigit()) else 1.2 * (2 ** attempt)
+                        wait = min(wait, 4.0)
                         logger.info("Waiting %.1fs before NCBI retry…", wait)
                         await asyncio.sleep(wait)
                         continue
-                    if response.status_code == 429:
-                        response.raise_for_status()
-                    raise RuntimeError(msg)
+                    raise NCBIRateLimitError(msg)
 
                 response.raise_for_status()
                 return response

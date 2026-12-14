@@ -487,7 +487,7 @@ function getRecordKind(gene: GeneDetail): DetailRecordKind {
   if (dataType.includes("protein") || source.includes("uniprot")) return "protein";
   if (dataType.includes("nucleotide") || dataType.includes("dna") || dataType.includes("rna")) return "nucleotide";
   const sequence = cleanSequence(gene.sequence || gene.fasta);
-  if (sequence && /^[ACGTUN]+$/.test(sequence)) return "nucleotide";
+  if (sequence && /^[ACGTURYKMSWBDHVN]+$/.test(sequence)) return dataType === "gene" ? "gene" : "nucleotide";
   if (gene.protein?.sequence || gene.protein?.fasta || gene.protein?.uniprot_id) return "protein";
   return "gene";
 }
@@ -573,16 +573,16 @@ export default function GeneDetailClient({ id }: { id: string }) {
   const external = gene ? sourceButton(gene, geneId) : null;
   const recordKind = useMemo<DetailRecordKind>(() => (gene ? getRecordKind(gene) : "gene"), [gene]);
 
-  const fetchGeneDetail = useCallback(async (signal?: AbortSignal) => {
+  const fetchGeneDetail = useCallback(async (signal?: AbortSignal, forceRefresh = false) => {
     setLoading(true);
     setError(null);
-    const cached = readCachedGene(id);
+    const cached = forceRefresh ? null : readCachedGene(id);
     if (cached) {
       setGene(cached);
       setUsingBrowserCache(true);
     }
     try {
-      const response = await api.geneDetail(id, { signal });
+      const response = await api.geneDetail(id, { signal, refresh: forceRefresh });
       const freshGene = normalizeGene(id, response.data || {});
       const mergedGene = mergeGeneDetails(cached, freshGene);
       setGene(mergedGene);
@@ -590,9 +590,10 @@ export default function GeneDetailClient({ id }: { id: string }) {
       writeCachedGene(id, mergedGene);
     } catch (event) {
       if (event instanceof DOMException && event.name === "AbortError") return;
+      const fallbackCache = cached || readCachedGene(id);
       const message = event instanceof Error ? event.message : t("detail.loadFailed");
-      setError(cached ? `${message} ${t("detail.showingCache")}` : message);
-      if (!cached) {
+      setError(fallbackCache ? `${message} ${t("detail.showingCache")}` : message);
+      if (!fallbackCache) {
         setGene(null);
         setUsingBrowserCache(false);
       }
@@ -640,7 +641,7 @@ export default function GeneDetailClient({ id }: { id: string }) {
           <div className="flex items-center gap-2">
             <ThemeToggle />
             <LanguageToggle compact />
-            <button onClick={() => fetchGeneDetail()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-800/90 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 shadow-2xs hover:border-cyan-400/50 hover:text-cyan-600 dark:hover:text-cyan-400 transition">
+            <button onClick={() => fetchGeneDetail(undefined, true)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-800/90 px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 shadow-2xs hover:border-cyan-400/50 hover:text-cyan-600 dark:hover:text-cyan-400 transition">
               {loading ? <Loader2 className="h-4 w-4 animate-spin text-cyan-500" /> : <RefreshCw className="h-4 w-4 text-cyan-500" />}
               {t("detail.refresh")}
             </button>
@@ -649,7 +650,7 @@ export default function GeneDetailClient({ id }: { id: string }) {
       </header>
 
       <div className="relative z-10 mx-auto max-w-7xl px-4 py-8 md:px-8">
-        {error && <Notice title={t("detail.providerWarning")} message={error} onRetry={() => fetchGeneDetail()} loading={loading} />}
+        {error && <Notice title={t("detail.providerWarning")} message={error} onRetry={() => fetchGeneDetail(undefined, true)} loading={loading} />}
 
         {loading && !gene && (
           <div className="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 p-10 text-center shadow-sm">
@@ -721,7 +722,7 @@ export default function GeneDetailClient({ id }: { id: string }) {
                   {recordKind !== "protein" && (
                     <>
                       <div className="col-span-12 lg:col-span-4"><GcDonut gene={gene} /></div>
-                      <div className="col-span-12 lg:col-span-8"><CompositionPanel gene={gene} /></div>
+                      <div className="col-span-12 lg:col-span-8"><CompositionPanel gene={gene} onRefresh={() => fetchGeneDetail(undefined, true)} loading={loading} /></div>
                       <div className="col-span-12"><NucleotideDerivedPanel gene={gene} /></div>
                       {Array.isArray(gene.transcripts) && gene.transcripts.length > 0 && (
                         <div className="col-span-12"><TranscriptSection transcripts={gene.transcripts} /></div>
@@ -1318,12 +1319,13 @@ const NUCLEOTIDE_GRADIENTS: Record<string, string> = {
   C: "linear-gradient(90deg, #f87171 0%, #dc2626 100%)",
 };
 
-function CompositionPanel({ gene }: { gene: GeneDetail }) {
+function CompositionPanel({ gene, onRefresh, loading }: { gene: GeneDetail; onRefresh?: () => void; loading?: boolean }) {
   const { t } = useLanguage();
   const counts = gene.base_counts || gene.visualization?.sequence_composition?.base_counts || {};
   const totalCounts = Object.values(counts).reduce((sum, v) => sum + Number(v || 0), 0);
   const totalLength = sequenceLength(gene) || geneRangeLength(gene);
   const isLargeRecord = totalLength > 50_000 && totalCounts === 0;
+  const isMissingSequence = totalCounts === 0 && !isLargeRecord;
 
   return (
     <section className="h-full rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-6 shadow-sm flex flex-col justify-between">
@@ -1338,6 +1340,22 @@ function CompositionPanel({ gene }: { gene: GeneDetail }) {
             <p className="mt-1 text-slate-600 dark:text-slate-400">
               {t("detail.largeScaleDesc")}
             </p>
+          </div>
+        ) : isMissingSequence ? (
+          <div className="my-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-5 text-xs leading-5 text-slate-600 dark:text-slate-300">
+            <p className="font-semibold text-slate-800 dark:text-slate-100">{t("detail.sequenceStatsUnavailableTitle")}</p>
+            <p className="mt-1 text-slate-500 dark:text-slate-400">{t("detail.sequenceStatsUnavailableDesc")}</p>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={loading}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:border-cyan-400 disabled:opacity-50 transition"
+              >
+                {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {t("detail.refresh")}
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -1368,9 +1386,9 @@ function CompositionPanel({ gene }: { gene: GeneDetail }) {
         )}
       </div>
       <div className="mt-6 grid gap-4 border-t border-slate-100 dark:border-slate-800 pt-5 sm:grid-cols-3">
-        <MiniStat label={t("detail.length")} value={formatNumber(totalLength)} />
-        <MiniStat label={t("detail.gcContent")} value={isLargeRecord ? "N/A" : percent(gene.gc_content ?? null)} />
-        <MiniStat label={t("detail.atContent")} value={isLargeRecord ? "N/A" : percent(gene.at_content ?? null)} />
+        <MiniStat label={t("detail.length")} value={totalLength > 0 ? formatNumber(totalLength) : t("common.unknown")} />
+        <MiniStat label={t("detail.gcContent")} value={isLargeRecord || isMissingSequence ? "N/A" : percent(gene.gc_content ?? null)} />
+        <MiniStat label={t("detail.atContent")} value={isLargeRecord || isMissingSequence ? "N/A" : percent(gene.at_content ?? null)} />
       </div>
     </section>
   );

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.data.mock_genes import MOCK_GENES
 from app.providers.orchestrator import GeneProviderOrchestrator
+from app.providers.bvbrc import BvBrcProvider
 from app.providers.ensembl import EnsemblProvider
 from app.providers.uniprot import UniProtProvider
 from app.providers.visualization import enrich_with_sequence_fields
@@ -44,6 +45,7 @@ class GeneService(BaseSearchService):
         self.provider_orchestrator = GeneProviderOrchestrator()
         self.ensembl_provider = EnsemblProvider()
         self.uniprot_provider = UniProtProvider()
+        self.bvbrc_provider = BvBrcProvider()
 
     async def search_genes(
         self,
@@ -151,11 +153,11 @@ class GeneService(BaseSearchService):
             parts.append(f"organism={organism}")
         return " | ".join(parts)
 
-    async def get_gene_detail(self, gene_id: str):
+    async def get_gene_detail(self, gene_id: str, *, refresh: bool = False):
         gene_id = str(gene_id).strip()
 
         try:
-            return await self._get_gene_detail_inner(gene_id)
+            return await self._get_gene_detail_inner(gene_id, refresh=refresh)
         except Exception:
             logger.exception("Unhandled error in get_gene_detail for gene_id=%s", gene_id)
             placeholder = enrich_with_sequence_fields({
@@ -197,7 +199,7 @@ class GeneService(BaseSearchService):
                 return rest.strip()
         return gid
 
-    async def _get_gene_detail_inner(self, gene_id: str):
+    async def _get_gene_detail_inner(self, gene_id: str, *, refresh: bool = False):
         gene_id = self._clean_lookup_id(gene_id)
         # 1. Try local DB first, then enrich the cached provider payload when possible.
         local = self.gene_repo.get_by_gene_id(gene_id)
@@ -205,7 +207,11 @@ class GeneService(BaseSearchService):
         is_known_ncbi_gene = False
         if local:
             working = dict(local)
-            has_data = bool(working.get("sequence") or working.get("fasta"))
+            if refresh:
+                # Force re-enrichment of sequence/coordinates when user explicitly refreshes
+                working.pop("sequence", None)
+                working.pop("fasta", None)
+            has_data = bool(working.get("sequence") or working.get("fasta") or working.get("protein"))
             data_type = str(working.get("data_type") or "gene").lower()
             source = str(working.get("source") or working.get("database") or "").lower()
             is_known_ncbi_gene = data_type == "gene" and source in ("ncbi", "local_reference", "local_db") and str(working.get("gene_id") or gene_id).isdigit()
@@ -242,6 +248,7 @@ class GeneService(BaseSearchService):
             has_enriched_data = bool(
                 enriched.get("sequence")
                 or enriched.get("fasta")
+                or enriched.get("protein")
                 or (enriched.get("genomic_accession") and enriched.get("start") is not None and enriched.get("end") is not None)
             )
 
@@ -285,6 +292,15 @@ class GeneService(BaseSearchService):
         try:
             external_gene = await self.ncbi_client.get_gene_by_id(gene_id)
             if external_gene:
+                if (
+                    not external_gene.get("genomic_accession")
+                    or external_gene.get("start") is None
+                    or external_gene.get("end") is None
+                ):
+                    try:
+                        await self.ncbi_client.resolve_missing_gene_locus(external_gene)
+                    except Exception:
+                        pass
                 if not external_gene.get("sequence") and not external_gene.get("fasta"):
                     try:
                         await self.ncbi_client.populate_gene_region_sequence(external_gene)
@@ -446,6 +462,16 @@ class GeneService(BaseSearchService):
                         has_real_data = bool(record.get("fasta") or record.get("sequence"))
                 except Exception:
                     pass
+            if (
+                not record.get("genomic_accession")
+                or record.get("start") is None
+                or record.get("end") is None
+            ):
+                try:
+                    record = await self.ncbi_client.resolve_missing_gene_locus(dict(record))
+                    has_real_data = bool(record.get("fasta") or record.get("sequence"))
+                except Exception:
+                    pass
             if not has_real_data and record.get("genomic_accession") and record.get("start") is not None and record.get("end") is not None:
                 try:
                     record = await self.ncbi_client.populate_gene_region_sequence(dict(record))
@@ -475,6 +501,12 @@ class GeneService(BaseSearchService):
                 return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
             if source == "uniprot" or record.get("database") == "uniprotkb":
                 det = await self.uniprot_provider.get_detail(record_id)
+                if det:
+                    det = await self._ensure_assembly(det)
+                    return det
+                return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
+            if source == "bvbrc" or record.get("database") == "bv-brc" or record_id.startswith(("fig|", "RefSeq.")):
+                det = await self.bvbrc_provider.get_detail(record_id, existing=record)
                 if det:
                     det = await self._ensure_assembly(det)
                     return det
@@ -531,7 +563,11 @@ class GeneService(BaseSearchService):
                         taxid=taxid,
                         organism=organism,
                     )
-                    self.cache_repo.set(cache_key, {"assembly": resolved}, ttl_seconds=2_592_000)
+                    self.cache_repo.set(
+                        cache_key,
+                        {"assembly": resolved},
+                        ttl_seconds=2_592_000 if resolved else 300,
+                    )
                 except Exception:
                     resolved = None
 
@@ -545,6 +581,8 @@ class GeneService(BaseSearchService):
         try:
             if gene_id.startswith("ENS"):
                 return await self.ensembl_provider.get_detail(gene_id)
+            if gene_id.startswith(("fig|", "RefSeq.")):
+                return await self.bvbrc_provider.get_detail(gene_id)
             _UNIPROT_RE = re.compile(
                 r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})$",
                 re.IGNORECASE,

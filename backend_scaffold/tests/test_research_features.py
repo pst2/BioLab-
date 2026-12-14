@@ -498,3 +498,117 @@ def test_find_local_sequence_ignores_gene_records_on_shared_chromosome(db_sessio
     # sample_gene is BRCA1 (data_type='gene') on NC_000017.11; querying NC_000017.11 for IGV
     # must NOT return BRCA1's partial gene sequence as if it were the entire chromosome 17.
     assert seq_service._find_local_sequence("NC_000017.11") is None
+
+
+def test_parse_entrezgene_xml_and_feature_table_for_prokaryotic_hsp70():
+    from app.clients.ncbi_client import NCBIClient
+
+    client = NCBIClient()
+    sample_xml = """<?xml version="1.0"?>
+    <Entrezgene-Set>
+      <Entrezgene>
+        <Entrezgene_locus>
+          <Gene-commentary>
+            <Gene-commentary_heading>Reference assembly (GCF_036885205.1)</Gene-commentary_heading>
+            <Gene-commentary_accession>NZ_JAZFXT010000012</Gene-commentary_accession>
+            <Gene-commentary_version>1</Gene-commentary_version>
+            <Gene-commentary_seqs>
+              <Seq-loc>
+                <Seq-loc_int>
+                  <Seq-interval>
+                    <Seq-interval_from>19546</Seq-interval_from>
+                    <Seq-interval_to>20799</Seq-interval_to>
+                    <Seq-interval_strand>
+                      <Na-strand value="minus"/>
+                    </Seq-interval_strand>
+                  </Seq-interval>
+                </Seq-loc_int>
+              </Seq-loc>
+            </Gene-commentary_seqs>
+          </Gene-commentary>
+        </Entrezgene_locus>
+      </Entrezgene>
+    </Entrezgene-Set>"""
+    parsed = client._parse_entrezgene_xml_locus(sample_xml)
+    assert parsed["genomic_accession"] == "NZ_JAZFXT010000012.1"
+    assert parsed["start"] == 19547
+    assert parsed["end"] == 20800
+    assert parsed["strand"] == "-"
+    assert parsed["assembly"] == "GCF_036885205.1"
+
+    sample_ft = (
+        ">Feature ref|NZ_JAZFXT010000012.1|\n"
+        "100\t500\tgene\n"
+        "\t\t\tlocus_tag\tV3T34_RS00005\n"
+        "20800\t19547\tgene\n"
+        "\t\t\tlocus_tag\tV3T34_RS05180\n"
+        "\t\t\tdb_xref\tGeneID:317907947\n"
+    )
+    ft_loc = client._parse_feature_table_locus(
+        sample_ft,
+        gene_id="317907947",
+        names=["V3T34_RS05180"],
+    )
+    assert ft_loc == {"start": 19547, "end": 20800, "strand": "-"}
+
+
+@pytest.mark.asyncio
+async def test_gene_detail_resolves_prokaryotic_hsp70_without_esummary_genomicinfo(db_session, monkeypatch):
+    service = GeneService(db_session)
+
+    async def fake_get_gene_by_id(gene_id):
+        # Mirrors NCBI esummary for V3T34_RS05180 (gid=317907947): empty genomicinfo & locationhist
+        return {
+            "gene_id": "317907947",
+            "symbol": "V3T34_RS05180",
+            "name": "Hsp70 family protein",
+            "description": "Hsp70 family protein",
+            "summary": "",
+            "organism": "Methylobacterium ajmalii",
+            "chromosome": "Unknown",
+            "genomic_accession": None,
+            "accession_version": None,
+            "start": None,
+            "end": None,
+            "strand": None,
+            "aliases": ["V3T34_RS05180", "V3T34_05180"],
+            "source": "ncbi",
+            "data_type": "gene",
+        }
+
+    async def fake_get_text(endpoint, params):
+        if params.get("db") == "gene" and params.get("retmode") == "xml":
+            return """<?xml version="1.0"?>
+            <Entrezgene-Set><Entrezgene><Entrezgene_locus><Gene-commentary>
+              <Gene-commentary_accession>NZ_JAZFXT010000012</Gene-commentary_accession>
+              <Gene-commentary_version>1</Gene-commentary_version>
+              <Gene-commentary_seqs><Seq-loc><Seq-loc_int><Seq-interval>
+                <Seq-interval_from>19546</Seq-interval_from>
+                <Seq-interval_to>19565</Seq-interval_to>
+                <Seq-interval_strand><Na-strand value="minus"/></Seq-interval_strand>
+              </Seq-interval></Seq-loc_int></Seq-loc></Gene-commentary_seqs>
+            </Gene-commentary></Entrezgene_locus></Entrezgene></Entrezgene-Set>"""
+        if params.get("db") == "nuccore" and params.get("rettype") == "fasta":
+            assert params["id"] == "NZ_JAZFXT010000012.1"
+            assert params["seq_start"] == 19547
+            assert params["seq_stop"] == 19566
+            assert params["strand"] == 2
+            return ">NZ_JAZFXT010000012.1:c19566-19547\nATGGCCGGCCATGCGCGCAA\n"
+        raise AssertionError(f"Unexpected _get_text call: {endpoint} {params}")
+
+    async def fake_resolve_asm(**kwargs):
+        return "ASM3688520v1"
+
+    monkeypatch.setattr(service.ncbi_client, "get_gene_by_id", fake_get_gene_by_id)
+    monkeypatch.setattr(service.ncbi_client, "_get_text", fake_get_text)
+    monkeypatch.setattr(service.ncbi_client, "resolve_assembly_name", fake_resolve_asm)
+
+    detail = await service.get_gene_detail("317907947")
+    data = detail["data"]
+    assert data["genomic_accession"] == "NZ_JAZFXT010000012.1"
+    assert data["start"] == 19547
+    assert data["end"] == 19566
+    assert data["strand"] == "-"
+    assert data["sequence"] == "ATGGCCGGCCATGCGCGCAA"
+    assert data["gc_content"] == 70.0
+    assert data["visualization"]["location"]["genomic_accession"] == "NZ_JAZFXT010000012.1"

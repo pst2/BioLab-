@@ -380,6 +380,8 @@ const dictionary: Record<Language, Record<string, string>> = {
     "detail.alphaFoldViewer": "Mở mô hình 3D trên AlphaFold DB",
     "detail.uniProtEntry": "Xem hồ sơ đầy đủ trên UniProtKB",
     "detail.pdbSearch": "Tìm cấu trúc thực nghiệm PDB",
+    "detail.sequenceStatsUnavailableTitle": "Chưa có trình tự nucleotide cho locus này",
+    "detail.sequenceStatsUnavailableDesc": "Nguồn dữ liệu bên ngoài chưa gắn tọa độ trình tự tham chiếu cho bản ghi này hoặc tạm thời giới hạn truy vấn. Bấm Làm mới để thử tải lại trình tự.",
   },
   en: {
     "language.vi": "Tiếng Việt",
@@ -750,6 +752,8 @@ const dictionary: Record<Language, Record<string, string>> = {
     "detail.alphaFoldViewer": "View 3D Model on AlphaFold DB",
     "detail.uniProtEntry": "View Full Entry on UniProtKB",
     "detail.pdbSearch": "Search Experimental Structures on PDB",
+    "detail.sequenceStatsUnavailableTitle": "Nucleotide sequence not yet available for this locus",
+    "detail.sequenceStatsUnavailableDesc": "The upstream database has not attached reference sequence coordinates to this entry or temporarily rate-limited the fetch. Click Refresh to retry sequence enrichment.",
   }
 };
 

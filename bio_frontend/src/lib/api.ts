@@ -339,8 +339,11 @@ export const api = {
     return apiFetch<GeneResult[]>(`/api/v1/genes/search?${query.toString()}`, options);
   },
 
-  geneDetail: (geneId: string, options?: RequestInit) =>
-    apiFetch<GeneDetail>(`/api/v1/genes/${encodeURIComponent(geneId)}`, options),
+  geneDetail: (geneId: string, options?: RequestInit & { refresh?: boolean }) => {
+    const { refresh, ...fetchInit } = options || {};
+    const qs = refresh ? "?refresh=true" : "";
+    return apiFetch<GeneDetail>(`/api/v1/genes/${encodeURIComponent(geneId)}${qs}`, fetchInit);
+  },
 
   searchPubmed: (q: string, options?: RequestInit) =>
     apiFetch<PubMedResult[]>(
