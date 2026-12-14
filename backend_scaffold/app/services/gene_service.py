@@ -54,12 +54,16 @@ class GeneService(BaseSearchService):
         data_type: str = "gene",
         search_by: str = "name",
         organism: str | None = None,
+        provider: str | None = None,
+        fallback: bool = True,
     ):
         data_type = self._normalize_data_type(data_type)
         search_by = self._normalize_search_by(search_by)
         organism = (organism or "").strip() or None
+        pref_provider = (provider or "auto").strip().lower()
+        is_explicit_provider = pref_provider not in ("", "auto", "ncbi")
 
-        if data_type == "gene" and search_by == "name" and not organism:
+        if data_type == "gene" and search_by == "name" and not organism and not is_explicit_provider and fallback:
             async def external_gene_search(_: str):
                 return await self.provider_orchestrator.search_with_fallbacks(
                     primary_search=lambda: self.ncbi_client.search_genes(keyword),
@@ -83,6 +87,7 @@ class GeneService(BaseSearchService):
             data_type=data_type,
             search_by=search_by,
             organism=organism,
+            provider=pref_provider if is_explicit_provider else None,
         )
 
         async def external_search(_: str):
@@ -98,6 +103,8 @@ class GeneService(BaseSearchService):
                 data_type=data_type,
                 search_by=search_by,
                 limit=settings.NCBI_RETMAX,
+                preferred_provider=pref_provider,
+                allow_fallback=fallback,
             )
 
         def local_search(_: str):
@@ -105,8 +112,15 @@ class GeneService(BaseSearchService):
                 return []
             if search_by == "id":
                 item = self.gene_repo.get_by_gene_id(keyword)
+                if item and is_explicit_provider and str(item.get("source") or "").lower() != pref_provider:
+                    return []
                 return [item] if item else []
             results = self.gene_repo.search(keyword)
+            if is_explicit_provider:
+                results = [
+                    item for item in results
+                    if str(item.get("source") or "").lower() == pref_provider
+                ]
             if organism:
                 lowered = organism.lower()
                 results = [
@@ -147,10 +161,13 @@ class GeneService(BaseSearchService):
         data_type: str,
         search_by: str,
         organism: str | None,
+        provider: str | None = None,
     ) -> str:
         parts = [f"type={data_type}", f"by={search_by}", f"q={keyword.strip()}"]
         if organism:
             parts.append(f"organism={organism}")
+        if provider:
+            parts.append(f"provider={provider}")
         return " | ".join(parts)
 
     async def get_gene_detail(self, gene_id: str, *, refresh: bool = False):
@@ -505,7 +522,7 @@ class GeneService(BaseSearchService):
                     det = await self._ensure_assembly(det)
                     return det
                 return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
-            if source == "bvbrc" or record.get("database") == "bv-brc" or record_id.startswith(("fig|", "RefSeq.")):
+            if source == "bvbrc" or record.get("database") == "bv-brc" or record_id.lower().startswith(("fig|", "refseq.", "patric.")):
                 det = await self.bvbrc_provider.get_detail(record_id, existing=record)
                 if det:
                     det = await self._ensure_assembly(det)
@@ -581,7 +598,7 @@ class GeneService(BaseSearchService):
         try:
             if gene_id.startswith("ENS"):
                 return await self.ensembl_provider.get_detail(gene_id)
-            if gene_id.startswith(("fig|", "RefSeq.")):
+            if gene_id.lower().startswith(("fig|", "refseq.", "patric.")):
                 return await self.bvbrc_provider.get_detail(gene_id)
             _UNIPROT_RE = re.compile(
                 r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})$",

@@ -50,6 +50,8 @@ async def search_genes(
         data_type=data_type,
         search_by=search_by,
         organism=organism,
+        provider=provider,
+        fallback=fallback,
     )
 
 

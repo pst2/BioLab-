@@ -612,3 +612,47 @@ async def test_gene_detail_resolves_prokaryotic_hsp70_without_esummary_genomicin
     assert data["sequence"] == "ATGGCCGGCCATGCGCGCAA"
     assert data["gc_content"] == 70.0
     assert data["visualization"]["location"]["genomic_accession"] == "NZ_JAZFXT010000012.1"
+
+
+@pytest.mark.asyncio
+async def test_bvbrc_detail_routing_and_distinct_refseq_feature_ids(db_session, monkeypatch):
+    from app.providers.visualization import enrich_with_sequence_fields
+
+    service = GeneService(db_session)
+    fid_1 = "RefSeq.562.135137.CP135221.CDS.3590228.3592144.fwd"
+    fid_2 = "PATRIC.83332.12.NC_000962.CDS.1.1524.fwd"
+
+    async def fake_bvbrc_detail(feature_id, existing=None):
+        seq = "ATGCGCGCAT" if feature_id == fid_1 else "ATAAAATTTT"
+        return enrich_with_sequence_fields(
+            {
+                "id": feature_id,
+                "gene_id": feature_id,
+                "external_id": feature_id,
+                "symbol": "dnaK" if feature_id == fid_1 else "dnaA",
+                "name": "Chaperone protein DnaK",
+                "description": "Chaperone protein DnaK",
+                "organism": "Escherichia coli",
+                "genomic_accession": "CP135221" if feature_id == fid_1 else "NC_000962",
+                "start": 3590228 if feature_id == fid_1 else 1,
+                "end": 3592144 if feature_id == fid_1 else 1524,
+                "strand": "+",
+                "sequence": seq,
+                "source": "bvbrc",
+                "database": "bv-brc",
+                "data_type": "gene",
+            }
+        )
+
+    monkeypatch.setattr(service.bvbrc_provider, "get_detail", fake_bvbrc_detail)
+
+    res1 = await service.get_gene_detail(fid_1)
+    res2 = await service.get_gene_detail(fid_2)
+
+    assert res1["data"]["gene_id"] == fid_1
+    assert res1["data"]["symbol"] == "dnaK"
+    assert res1["data"]["gc_content"] == 60.0
+
+    assert res2["data"]["gene_id"] == fid_2
+    assert res2["data"]["symbol"] == "dnaA"
+    assert res2["data"]["gc_content"] == 0.0

@@ -48,8 +48,37 @@ class GeneProviderOrchestrator:
         data_type: str = "gene",
         search_by: str = "name",
         limit: int | None = None,
+        preferred_provider: str | None = None,
+        allow_fallback: bool = True,
     ) -> list[GeneResult]:
         limit = limit or settings.NCBI_RETMAX
+        pref = (preferred_provider or "auto").strip().lower()
+        provider_map: dict[str, GeneProvider] = {
+            "ensembl": self.ensembl,
+            "uniprot": self.uniprot,
+            "bvbrc": self.bvbrc,
+            "bv-brc": self.bvbrc,
+        }
+
+        if pref in provider_map:
+            chosen = provider_map[pref]
+            direct_error: Exception | None = None
+            try:
+                direct_results = await chosen.search(
+                    query=query,
+                    organism=organism,
+                    data_type=data_type,
+                    search_by=search_by,
+                    limit=limit,
+                )
+                if direct_results or not allow_fallback:
+                    return direct_results[:limit]
+            except Exception as exc:
+                direct_error = exc
+                logger.warning("Preferred provider %s search failed: %s", chosen.name, exc)
+                if not allow_fallback:
+                    raise
+
         primary_error: Exception | None = None
 
         try:
@@ -59,6 +88,11 @@ class GeneProviderOrchestrator:
         except Exception as exc:
             primary_error = exc
             logger.warning("NCBI primary gene search failed: %s", exc)
+
+        if not allow_fallback:
+            if primary_error is not None:
+                raise primary_error
+            return []
 
         fallback_results: list[GeneResult] = []
         for provider in self._select_fallbacks(organism=organism, data_type=data_type):

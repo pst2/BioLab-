@@ -113,7 +113,8 @@ class GeneRepository:
 
     def get_by_gene_id(self, gene_id: str) -> dict[str, Any] | None:
         gid = str(gene_id).strip()
-        base_gid = gid.split(".")[0] if "." in gid else gid
+        head, sep, tail = gid.rpartition(".")
+        base_gid = head if (sep and tail.isdigit() and head) else gid
         row = (
             self.db.query(GeneRecord)
             .filter(
