@@ -7,7 +7,6 @@ GeneResult = dict[str, Any]
 
 
 class GeneProvider(ABC):
-    """Common interface for external gene/protein search providers."""
 
     name: str
 
@@ -21,4 +20,4 @@ class GeneProvider(ABC):
         search_by: str = "name",
         limit: int = 10,
     ) -> list[GeneResult]:
-        """Return normalized search results."""
+        pass

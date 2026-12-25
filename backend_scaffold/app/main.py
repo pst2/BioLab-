@@ -22,13 +22,6 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # ------------------------------------------------------------------ #
-    # Startup                                                              #
-    # Schema is managed exclusively by Alembic.                           #
-    # Run `alembic upgrade head` before starting the server.              #
-    # DO NOT call init_db() / create_all() here — that bypasses           #
-    # migration history and causes schema drift in production.             #
-    # ------------------------------------------------------------------ #
     logger.info("Starting %s v%s", settings.APP_NAME, settings.APP_VERSION)
     logger.info("Database : %s", settings.DATABASE_URL)
     logger.info("API keys : %d configured", len(settings.api_keys_list))
@@ -38,9 +31,6 @@ async def lifespan(app: FastAPI):
             "Do NOT run with DEBUG=true in production."
         )
     yield
-    # ------------------------------------------------------------------ #
-    # Shutdown                                                             #
-    # ------------------------------------------------------------------ #
     logger.info("Shutting down %s", settings.APP_NAME)
 
 

@@ -21,7 +21,6 @@ export function useSequenceAnalysis(t: Translate) {
       const seq = sequence.trim();
       if (!seq) return;
 
-      // Abort any in-flight request
       if (abortRef.current) {
         abortRef.current.abort();
       }
@@ -42,7 +41,6 @@ export function useSequenceAnalysis(t: Translate) {
         setElapsed(ms);
         toast.success(t("toast.analysisComplete"));
       } catch (err) {
-        // Ignore aborted requests
         if (err instanceof DOMException && err.name === "AbortError") return;
         const msg =
           err instanceof Error ? err.message : "Sequence analysis failed";

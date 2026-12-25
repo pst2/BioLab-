@@ -39,7 +39,6 @@ class SequenceService:
     def analyze(self, payload: SequenceAnalyzeRequest) -> ApiResponse:
         sequence = self._normalize_sequence(payload.sequence)
 
-        # Detect sequence type: protein vs DNA/RNA
         if FastaParser.is_protein_sequence(sequence):
             validate_protein_sequence(sequence)
             result = FastaParser._analyze_protein(sequence)
@@ -81,18 +80,11 @@ class SequenceService:
         )
 
     def _find_local_sequence(self, accession: str) -> str | None:
-        """Find a full standalone sequence in local DB by its own accession/ID (local-first policy).
-
-        IMPORTANT: Do NOT match a `data_type == 'gene'` record merely because its chromosome
-        `genomic_accession` (e.g. NC_000017.11) equals `accession` — multiple genes share the
-        same chromosome and a gene record only holds a sliced gene region, not the whole chromosome.
-        """
         if not self.db:
             return None
         acc = accession.strip()
         clean_acc = acc.split(".")[0]
 
-        # 1. SequenceRecord lookup
         try:
             if self.sequence_repository:
                 seq_rec = (
@@ -108,8 +100,6 @@ class SequenceService:
         except Exception as exc:
             logger.warning("Local SequenceRecord lookup failed for %s: %s", accession, exc)
 
-        # 2. GeneRecord direct fields (symbol, ncbi_gene_id, accession_version) where the record
-        #    itself IS this sequence (not a chromosomal NC_/NW_/NT_ container of multiple genes)
         is_chromosome_acc = clean_acc.upper().startswith(("NC_", "NW_", "NT_", "NG_", "AC_"))
         try:
             candidates = (
@@ -137,7 +127,6 @@ class SequenceService:
         except Exception as exc:
             logger.warning("Local GeneRecord lookup failed for %s: %s", accession, exc)
 
-        # 3. GeneRecord payload search for standalone nucleotide/protein records only
         if not is_chromosome_acc:
             try:
                 rows = (
@@ -177,7 +166,6 @@ class SequenceService:
                 meta=MetaInfo(source="cache", cached=True, stale=False),
             )
 
-        # Check local database first (local-first policy)
         local_seq = self._find_local_sequence(payload.accession)
         if local_seq:
             raw_text = f">{payload.accession}\n{local_seq}\n"
@@ -291,18 +279,10 @@ class SequenceService:
         start: int | None = None,
         end: int | None = None,
     ) -> str:
-        """Fetch raw FASTA text for IGV.js.
-
-        Returns the FASTA sequence as plain text (not wrapped in ApiResponse).
-        Supports optional region slicing via NCBI efetch seq_start/seq_stop params
-        (1-based, both inclusive). When no start/end are given the full record is
-        returned — be careful with large chromosomes.
-        """
         accession = accession.strip()
         if not accession:
             raise ValueError("accession is required")
 
-        # Build a cache key that encodes the region so different windows are cached separately
         region_key = f"{start}-{end}" if (start is not None and end is not None) else "full"
         cache_key = self._build_cache_key("nuccore", accession, f"igv_fasta:{region_key}")
 
@@ -319,7 +299,6 @@ class SequenceService:
             if cached and isinstance(cached, dict) and cached.get("raw"):
                 return normalize_fasta_header(str(cached["raw"]))
 
-        # Check local database first (local-first policy)
         local_seq = self._find_local_sequence(accession)
         if local_seq:
             logger.info("Serving IGV FASTA locally for %s (length=%d)", accession, len(local_seq))
@@ -335,7 +314,6 @@ class SequenceService:
                 self.cache_repository.set(cache_key, {"raw": fasta_text})
             return fasta_text
 
-        # Support Ensembl stable IDs (ENSG*, ENST*, ENSMUSG*, etc.) via Ensembl REST API
         if accession.upper().startswith("ENS") and any(ch.isdigit() for ch in accession):
             ens_base = accession.split(".")[0]
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -377,7 +355,6 @@ class SequenceService:
                     return normalize_fasta_header(str(stale["raw"]))
             raise
 
-    # Threshold for skipping expensive string outputs
     _LARGE_SEQ_THRESHOLD = 200_000
 
     def reverse_complement(self, sequence: str) -> str:
@@ -390,14 +367,11 @@ class SequenceService:
         validate_dna_sequence(sequence)
         return sequence.replace("T", "U")
 
-    # ── Fast-path versions (skip redundant normalize + validate) ───────── #
 
     def _reverse_complement_fast(self, sequence: str) -> str:
-        """Reverse complement without re-normalising (caller guarantees clean input)."""
         return sequence.translate(_IUPAC_COMPLEMENT)[::-1]
 
     def _transcribe_fast(self, sequence: str) -> str:
-        """Transcribe without re-normalising (caller guarantees clean input)."""
         return sequence.replace("T", "U")
 
     def _normalize_sequence(self, sequence: str) -> str:
@@ -412,7 +386,6 @@ class SequenceService:
         at_content = round((at_count / length) * 100, 2) if length else 0.0
         is_large = length > self._LARGE_SEQ_THRESHOLD
 
-        # Use fast-path (sequence already normalised + validated by caller)
         if is_large:
             rev_comp = f"[Truncated — sequence is {length:,} bp]"
             rna_seq = f"[Truncated — sequence is {length:,} bp]"
@@ -451,7 +424,6 @@ class SequenceService:
         ]
 
     def _find_motifs(self, sequence: str, motifs: list[str], seq_length: int = 0) -> list[dict[str, Any]]:
-        # For very large sequences, only search the first 50k bases
         search_seq = sequence[:50_000] if seq_length > 100_000 else sequence
         results = []
         for motif in motifs:
@@ -471,14 +443,8 @@ class SequenceService:
         return results
 
     def _find_orfs(self, sequence: str, seq_length: int = 0) -> list[dict[str, Any]]:
-        """Find ORFs across all 6 reading frames (+1..+3, -1..-3).
-
-        Supports canonical ATG start as well as alternative start codons
-        GTG and TTG (NCBI Genetic Code Table 11 — Bacterial/Mitochondrial).
-        """
         stop_codons = {"TAA", "TAG", "TGA"}
         start_codons = {"ATG", "GTG", "TTG"}
-        # For large sequences, only look for ORFs with minimum length
         min_orf_length = 300 if seq_length > 10_000 else 0
         max_orfs = 50 if seq_length > 10_000 else 100
         orfs: list[dict[str, Any]] = []
@@ -503,7 +469,6 @@ class SequenceService:
                                     if strand_label == '+':
                                         orf_start, orf_end = i, j + 3
                                     else:
-                                        # chuyển tọa độ từ rev_comp về chuỗi gốc (forward coords)
                                         orf_start = strand_len - (j + 3)
                                         orf_end = strand_len - i
                                     orfs.append({
@@ -525,12 +490,10 @@ class SequenceService:
                     break
             if len(orfs) >= max_orfs:
                 break
-        # Sort by length descending (most biologically significant first)
         orfs.sort(key=lambda x: x["length"], reverse=True)
         return orfs[:max_orfs]
 
     def _codon_frequency(self, sequence: str, seq_length: int = 0) -> list[dict[str, Any]]:
-        # For very large sequences, sample the first 30k bases
         sample = sequence[:30_000] if seq_length > 100_000 else sequence
         counts: Counter = Counter()
         for i in range(0, len(sample) - 2, 3):
@@ -566,15 +529,12 @@ class SequenceService:
     def _build_cache_key(self, db: str, accession: str, fmt: str) -> str:
         return f"sequence:{db}:{accession}:{fmt}".lower()
 
-    # ── BLAST Similarity Search ────────────────────────────────────────────── #
 
     async def submit_similarity_search(self, payload: SequenceSearchRequest) -> ApiResponse:
-        """Submit a BLAST similarity-search job with multi-provider auto-fallback."""
         raw_seq = payload.sequence.strip()
         if not raw_seq:
             return ApiResponse(success=False, message="Sequence cannot be empty", data={})
 
-        # Strip FASTA header for length check
         clean_for_len = self.blast_client.strip_header(raw_seq)
         if len(clean_for_len) < 20:
             return ApiResponse(
@@ -583,18 +543,15 @@ class SequenceService:
                 data={},
             )
 
-        # Auto-detect sequence type when requested
         seq_type = payload.sequence_type
         if seq_type == "auto":
             seq_type = self.blast_client.detect_type(raw_seq)
 
-        # Resolve provider and database
         requested_provider = payload.provider
         provider = requested_provider if requested_provider != "auto" else "ebi"
 
         database = payload.database or DEFAULT_DATABASES.get(provider, {}).get(seq_type, "uniprotkb_swissprot")
 
-        # UniProt BLAST is protein-only
         if provider == "uniprot" and seq_type != "protein":
             return ApiResponse(
                 success=False,
@@ -602,7 +559,6 @@ class SequenceService:
                 data={},
             )
 
-        # Check cache for a previously-finished result
         cache_key = self.blast_client.make_cache_key(raw_seq, seq_type, database, provider)
         if self.blast_cache:
             cached = self.blast_cache.get_valid(cache_key)
@@ -614,7 +570,6 @@ class SequenceService:
                     meta=MetaInfo(source="cache", cached=True, stale=False),
                 )
 
-        # Submit to provider with auto-fallback
         job_id: str | None = None
         actual_provider = provider
         submit_err: str = ""
@@ -655,14 +610,13 @@ class SequenceService:
                     "job_id": mock_job_id,
                     "status": "FINISHED",
                     "provider": "local_mock",
-                    "is_synthetic": True,          # cờ rõ ràng, không nằm sâu trong meta
+                    "is_synthetic": True,
                     "sequence_type": seq_type,
                     "database": database,
                     "cache_key": cache_key,
                     "query_len": len(clean_for_len),
                     "hits": mock_hits,
                 }
-                # KHÔNG cache mock trong blast_cache ở TTL dài — hoặc cache riêng namespace "mock:"
                 if self.blast_cache:
                     self.blast_cache.set(f"blast:mock:{mock_job_id}", result_data, ttl_seconds=600)
                     self.blast_cache.set(f"blast:job:{mock_job_id}", result_data, ttl_seconds=600)
@@ -682,7 +636,6 @@ class SequenceService:
         if not job_id:
             return ApiResponse(success=False, message=f"BLAST submission failed: {submit_err}", data={})
 
-        # Compute query length for coverage calculation later
         clean_seq = self.blast_client.strip_header(raw_seq)
         query_len = len(clean_seq)
 
@@ -696,7 +649,6 @@ class SequenceService:
             "query_len": query_len,
         }
 
-        # Persist job metadata so the status endpoint can look it up
         if self.blast_cache:
             self.blast_cache.set(f"blast:job:{job_id}", job_meta, ttl_seconds=7200)
 
@@ -708,8 +660,6 @@ class SequenceService:
         )
 
     async def check_similarity_search_status(self, job_id: str) -> ApiResponse:
-        """Poll BLAST job status and return results when finished."""
-        # Load job metadata
         job_meta: dict | None = None
         if self.blast_cache:
             job_meta = self.blast_cache.get_any(f"blast:job:{job_id}")
@@ -733,7 +683,6 @@ class SequenceService:
         cache_key: str = job_meta.get("cache_key", "")
         query_len: int = int(job_meta.get("query_len", 1) or 1)
 
-        # Return cached finished results immediately
         if cache_key and self.blast_cache:
             cached = self.blast_cache.get_valid(cache_key)
             if cached and cached.get("status") == "FINISHED":
@@ -744,7 +693,6 @@ class SequenceService:
                     meta=MetaInfo(source="cache", cached=True, stale=False),
                 )
 
-        # Poll the appropriate provider
         try:
             if provider == "ebi":
                 raw_status = await self.blast_client.ebi_status(job_id)
@@ -757,7 +705,6 @@ class SequenceService:
                 data={"job_id": job_id, "status": "ERROR"},
             )
 
-        # Normalise status string across providers
         STATUS_MAP = {
             "FINISHED": "FINISHED",
             "RUNNING": "RUNNING",
@@ -771,7 +718,6 @@ class SequenceService:
         status = STATUS_MAP.get(raw_status.upper(), "RUNNING")
 
         if status == "FINISHED":
-            # Retrieve and cache the results
             try:
                 if provider == "ebi":
                     hits = await self.blast_client.ebi_results(job_id, query_len)
@@ -808,7 +754,6 @@ class SequenceService:
                 data={"job_id": job_id, "status": status},
             )
 
-        # Still running / pending
         return ApiResponse(
             success=True,
             message=f"Job status: {status}",

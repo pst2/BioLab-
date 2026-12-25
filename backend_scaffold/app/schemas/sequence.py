@@ -15,8 +15,6 @@ class SequenceFetchRequest(BaseModel):
     db: str = Field(default="nuccore", description="NCBI database, e.g. nuccore, protein")
 
 
-# ── BLAST Similarity Search ────────────────────────────────────────────────────
-
 class SequenceSearchRequest(BaseModel):
     sequence: str = Field(..., min_length=5, description="FASTA or raw DNA/protein sequence")
     sequence_type: Literal["auto", "dna", "protein"] = Field(
@@ -56,7 +54,7 @@ class BlastHit(BaseModel):
     identity_percent: float
     query_coverage_percent: float
     alignment_length: int
-    source: str  # 'ebi' | 'uniprot'
+    source: str
     bit_score: float | None = None
     gaps: int | None = None
     query_seq: str | None = None
@@ -70,7 +68,7 @@ class BlastHit(BaseModel):
 
 class SequenceSearchJob(BaseModel):
     job_id: str
-    status: str  # PENDING | RUNNING | FINISHED | ERROR | NOT_FOUND
+    status: str
     provider: str
     sequence_type: str = ""
     database: str = ""

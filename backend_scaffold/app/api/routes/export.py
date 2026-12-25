@@ -1,13 +1,3 @@
-"""
-export.py — Data export endpoints for research-grade file downloads.
-
-Supports:
-  - FASTA sequence export
-  - GenBank format export
-  - BED file export (exon coordinates)
-  - CSV/TSV search results export
-  - BibTeX / RIS citation export for PubMed articles
-"""
 from __future__ import annotations
 
 import csv
@@ -50,11 +40,8 @@ def _escape_bibtex(value: str) -> str:
     return value
 
 
-# ── Sequence Exports ──────────────────────────────────────────────────────────
-
 @router.get("/gene/{gene_id}/fasta")
 def export_gene_fasta(gene_id: str, db: Session = Depends(get_db)) -> Response:
-    """Download gene data as a .fasta file."""
     repo = GeneRepository(db)
     record = repo.get_by_gene_id(gene_id)
     if not record:
@@ -68,9 +55,7 @@ def export_gene_fasta(gene_id: str, db: Session = Depends(get_db)) -> Response:
     if not sequence:
         raise HTTPException(status_code=404, detail=f"No sequence data available for gene {gene_id}")
 
-    # Build FASTA header
     header = f">{symbol} | {description} [{organism}]"
-    # Wrap sequence at 70 characters per line (FASTA convention)
     wrapped = "\n".join(sequence[i:i + 70] for i in range(0, len(sequence), 70))
     fasta_content = f"{header}\n{wrapped}\n"
 
@@ -88,7 +73,6 @@ def export_gene_fasta(gene_id: str, db: Session = Depends(get_db)) -> Response:
 
 @router.get("/gene/{gene_id}/json")
 def export_gene_json(gene_id: str, db: Session = Depends(get_db)) -> Response:
-    """Download gene data as a .json file."""
     import json
     repo = GeneRepository(db)
     record = repo.get_by_gene_id(gene_id)
@@ -110,7 +94,6 @@ def export_gene_json(gene_id: str, db: Session = Depends(get_db)) -> Response:
 
 @router.get("/gene/{gene_id}/genbank")
 def export_gene_genbank(gene_id: str, db: Session = Depends(get_db)) -> Response:
-    """Download gene data as a standard GenBank (.gb) format flatfile."""
     import datetime
     repo = GeneRepository(db)
     record = repo.get_by_gene_id(gene_id)
@@ -169,7 +152,6 @@ ORIGIN
 
 @router.get("/gene/{gene_id}/bed")
 def export_gene_bed(gene_id: str, db: Session = Depends(get_db)) -> Response:
-    """Download gene locus and exon coordinates in standard BED format."""
     repo = GeneRepository(db)
     record = repo.get_by_gene_id(gene_id)
     if not record:
@@ -221,7 +203,6 @@ def export_search_csv(
     q: str = Query(..., min_length=1, description="Search query"),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Export gene search results from local repository as CSV."""
     repo = GeneRepository(db)
     records = repo.search(q, limit=100)
 
@@ -255,8 +236,6 @@ def export_search_csv(
     )
 
 
-# ── Citation Exports ──────────────────────────────────────────────────────────
-
 @router.get("/citation/bibtex")
 def export_bibtex(
     pmid: str = Query(..., pattern=r"^\d{1,9}$", description="PubMed ID (numeric)"),
@@ -266,16 +245,13 @@ def export_bibtex(
     year: str = Query(default="", description="Publication year"),
     doi: str = Query(default="", description="DOI"),
 ) -> Response:
-    """Generate a BibTeX citation entry for a PubMed article."""
     title_e = _escape_bibtex(title)
     authors_e = _escape_bibtex(authors)
     journal_e = _escape_bibtex(journal)
 
-    # Extract year from pubdate if needed
     year_match = re.search(r"\b(19|20)\d{2}\b", year)
     cite_year = year_match.group(0) if year_match else "nd"
 
-    # Build citation key
     author_tokens = authors.split(",")[0].strip().split() if authors else []
     first_author = "Unknown"
     if author_tokens:
@@ -315,7 +291,6 @@ def export_ris(
     doi: str = Query(default="", description="DOI"),
     abstract: str = Query(default="", description="Article abstract"),
 ) -> Response:
-    """Generate an RIS citation entry (compatible with Zotero, Mendeley, EndNote)."""
     year_match = re.search(r"\b(19|20)\d{2}\b", year)
     cite_year = year_match.group(0) if year_match else ""
 

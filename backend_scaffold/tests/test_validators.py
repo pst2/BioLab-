@@ -18,7 +18,6 @@ def test_validate_sequence_length_fail():
 
 
 def test_validate_sequence_length_at_boundary():
-    """5,000,000 should pass; 5,000,001 should fail."""
     validate_sequence_length("A" * 5_000_000)
     with pytest.raises(ValidationError):
         validate_sequence_length("A" * 5_000_001)
@@ -30,10 +29,8 @@ def test_validate_dna_sequence_valid():
 
 
 def test_validate_dna_sequence_iupac_degenerate_codes():
-    """Full IUPAC degenerate nucleotide codes must be accepted."""
     validate_dna_sequence("ATGCRYSWKMBDHVN")
     validate_dna_sequence("atgcryswkmbdhvn")
-    # Gap character
     validate_dna_sequence("ATG-CGT")
 
 
@@ -54,7 +51,6 @@ def test_validate_protein_sequence_valid():
 
 
 def test_validate_protein_sequence_selenocysteine_and_pyrrolysine():
-    """U (Selenocysteine) and O (Pyrrolysine) are valid IUPAC amino acids."""
     validate_protein_sequence("MKTU")
     validate_protein_sequence("MKTO")
 

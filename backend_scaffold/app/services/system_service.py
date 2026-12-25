@@ -8,7 +8,6 @@ from app.clients.ncbi_client import NCBIClient
 from app.db.models import GeneRecord, RequestMetric, SearchHistory
 from app.schemas.common import ApiResponse, MetaInfo
 
-# In-memory cache for system stats
 _STATS_CACHE: dict = {}
 _STATS_CACHE_EXPIRES: float = 0.0
 _CACHE_TTL_SECONDS: float = 120.0
@@ -67,26 +66,21 @@ class SystemService:
 
         now_utc = datetime.now(timezone.utc)
 
-        # 1. Genes Indexed
         genes_indexed: int | None = None
         try:
             genes_indexed = self.db.query(func.count(GeneRecord.id)).scalar()
         except Exception:
             genes_indexed = None
 
-        # 2. Active Providers
         providers_list = ["NCBI", "Ensembl", "UniProt", "BV-BRC", "Phytozome"]
         active_providers_count: int | None = None
         try:
-            # Use a short timeout for stats so the dashboard doesn't hang
             ncbi_ok = await asyncio.wait_for(self._check_ncbi(), timeout=3.0)
             active_count = len(providers_list) if ncbi_ok else 4
             active_providers_count = active_count
         except (asyncio.TimeoutError, Exception):
-            # Assume all providers active when NCBI is unreachable (avoids slow stats)
             active_providers_count = len(providers_list)
 
-        # 3. Success Rate (Rolling 24h)
         success_rate: float | None = None
         try:
             since_24h = now_utc - timedelta(hours=24)
@@ -105,7 +99,6 @@ class SystemService:
         except Exception:
             success_rate = None
 
-        # 4. Queries Today (Since 00:00 UTC today)
         queries_today: int | None = None
         try:
             start_of_today = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)

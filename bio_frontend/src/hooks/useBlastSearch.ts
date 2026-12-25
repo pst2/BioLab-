@@ -58,15 +58,13 @@ export function useBlastSearch(t?: Translate) {
   const submittingRef = useRef(false);
   const toast = useToast();
 
-  // Adaptive polling: starts prompt to catch fast/cached completions, low overhead
   function getPollingInterval(polls: number): number {
-    if (polls <= 3) return 2000;   // First ~6s: poll every 2s
-    if (polls <= 12) return 3000;  // Next ~27s: poll every 3s (optimal for EBI queue)
-    if (polls <= 25) return 5000;  // Next ~65s: poll every 5s
-    return 7000;                   // After ~1.5m: poll every 7s
+    if (polls <= 3) return 2000;
+    if (polls <= 12) return 3000;
+    if (polls <= 25) return 5000;
+    return 7000;
   }
 
-  // Restore history and active session state on mount
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -75,7 +73,6 @@ export function useBlastSearch(t?: Translate) {
         setHistory(JSON.parse(savedHistory) as BlastHistoryItem[]);
       }
     } catch {
-      // ignore storage parsing error
     }
 
     try {
@@ -96,14 +93,11 @@ export function useBlastSearch(t?: Translate) {
         }
       }
     } catch {
-      // ignore session parsing error
     }
 
-    // Pre-warm backend in background so cold-start delay is eliminated
     api.health().catch(() => {});
   }, []);
 
-  // Save active session state whenever search inputs or hits change
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -125,11 +119,9 @@ export function useBlastSearch(t?: Translate) {
         );
       }
     } catch {
-      // ignore storage quota error
     }
   }, [seq, provider, seqType, database, evalueCutoff, matrix, gapOpen, gapExtend, hits, status]);
 
-  // Tick elapsed seconds while loading
   useEffect(() => {
     if (loading) {
       setElapsedSeconds(0);
@@ -178,7 +170,6 @@ export function useBlastSearch(t?: Translate) {
     };
 
     setHistory((prev) => {
-      // Filter out duplicate identical sequence searches
       const filtered = prev.filter((p) => p.seq !== clean);
       const updated = [item, ...filtered].slice(0, 20);
       try {
@@ -192,10 +183,9 @@ export function useBlastSearch(t?: Translate) {
     if (!jobId || status === "FINISHED" || status === "ERROR" || status === "NOT_FOUND" || status === "idle") return;
     pollCount.current = 0;
     let consecutiveErrors = 0;
-    const MAX_POLLS = 120; // ~10 minutes with adaptive intervals
+    const MAX_POLLS = 120;
     let cancelled = false;
 
-    // Create a fresh AbortController for this polling session
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -249,13 +239,11 @@ export function useBlastSearch(t?: Translate) {
           return;
         }
       }
-      // Schedule next poll with adaptive interval
       if (!cancelled && !controller.signal.aborted) {
         pollTimerRef.current = setTimeout(poll, getPollingInterval(pollCount.current));
       }
     }
 
-    // Start first poll after initial delay (2s)
     pollTimerRef.current = setTimeout(poll, getPollingInterval(0));
 
     return () => {
@@ -269,11 +257,9 @@ export function useBlastSearch(t?: Translate) {
     event?.preventDefault();
     const cleanSeq = seq.trim();
     if (!cleanSeq) return;
-    // Prevent double-submit
     if (submittingRef.current) return;
     submittingRef.current = true;
 
-    // Abort any previous in-flight polling
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -315,7 +301,6 @@ export function useBlastSearch(t?: Translate) {
       const job = response.data;
       setJobId(job.job_id);
 
-      // If already finished (e.g. cached or instant mock)
       if (job.status === "FINISHED") {
         setStatus("FINISHED");
         setIsSynthetic(Boolean(job.is_synthetic));
@@ -347,7 +332,6 @@ export function useBlastSearch(t?: Translate) {
   }
 
   function reset() {
-    // Abort any in-flight polling requests
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;

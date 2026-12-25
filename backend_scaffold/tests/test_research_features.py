@@ -1,10 +1,3 @@
-"""
-test_research_features.py — Automated verification for Phase 2, 3, and 4 upgrades:
-  - Export routes: FASTA, GenBank (.gb), BED, JSON, Search CSV
-  - Citation routes: BibTeX, RIS
-  - BLAST HSP alignment parsing
-  - Database FAIR provenance columns & metadata
-"""
 from __future__ import annotations
 
 import pytest
@@ -46,8 +39,6 @@ def sample_gene(db_session):
     return item
 
 
-# ── Phase 2: Export Endpoints ─────────────────────────────────────────────────
-
 def test_export_gene_fasta(db_session, sample_gene):
     resp = export_gene_fasta("672", db=db_session)
     assert resp.status_code == 200
@@ -87,7 +78,7 @@ def test_export_gene_bed(db_session, sample_gene):
     content = resp.body.decode("utf-8")
     assert "track name=\"BRCA1\"" in content
     assert "chr17" in content
-    assert "43044294" in content  # 0-based start
+    assert "43044294" in content
     assert 'attachment; filename="BRCA1_672.bed"' in resp.headers["Content-Disposition"]
 
 
@@ -164,8 +155,6 @@ def test_export_ris():
     assert "ER  -" in content
 
 
-# ── Phase 3: BLAST Alignment Extraction ───────────────────────────────────────
-
 def test_parse_ebi_hits_with_alignment():
     client = BlastClient()
     mock_hits = [
@@ -220,8 +209,6 @@ P04637\tCellular tumor antigen p53\t100.0\t393\t0\t0\t1\t393\t1\t393\t0.0\t815
     assert hit["hit_to"] == 393
 
 
-# ── Phase 4: Provenance & FAIR Metadata ───────────────────────────────────────
-
 def test_db_models_fair_provenance_columns(db_session, sample_gene):
     repo = GeneRepository(db_session)
     record = repo.get_by_gene_id("672")
@@ -233,7 +220,6 @@ def test_db_models_fair_provenance_columns(db_session, sample_gene):
 def test_gene_repo_extracts_accession_version_from_legacy_raw_payloads(db_session):
     repo = GeneRepository(db_session)
 
-    # Legacy NCBI nuccore payload where accession_version column was None
     repo.upsert(
         {
             "gene_id": "1519245997",
@@ -245,7 +231,6 @@ def test_gene_repo_extracts_accession_version_from_legacy_raw_payloads(db_sessio
         },
         source="ncbi",
     )
-    # Ensembl payload with id + version
     repo.upsert(
         {
             "gene_id": "ENSG00000141510",
@@ -257,7 +242,6 @@ def test_gene_repo_extracts_accession_version_from_legacy_raw_payloads(db_sessio
         },
         source="ensembl",
     )
-    # UniProt payload with primaryAccession + entryAudit.sequenceVersion
     repo.upsert(
         {
             "gene_id": "P04637",
@@ -284,7 +268,6 @@ def test_gene_repo_extracts_accession_version_from_legacy_raw_payloads(db_sessio
 @pytest.mark.asyncio
 async def test_gene_detail_does_not_overwrite_ncbi_gene_with_nuccore_gi(db_session, monkeypatch):
     repo = GeneRepository(db_session)
-    # Simulate an un-enriched NCBI Gene row saved during search_genes("NM_000546.6")
     repo.upsert(
         {
             "gene_id": "7157",
@@ -386,7 +369,6 @@ def test_sequence_record_provenance_columns(db_session):
     assert seq.accession_version == "NC_000017.11"
 
 
-
 @pytest.mark.asyncio
 async def test_search_service_provenance_metadata(db_session, sample_gene):
     service = GeneService(db_session)
@@ -399,8 +381,6 @@ async def test_search_service_provenance_metadata(db_session, sample_gene):
     assert prov["data_integrity"] == "verified"
     assert "retrieved_at" in prov
 
-
-# ── Phase 5: BLAST Normalization & Mock Fallback Tests ─────────────────────────
 
 def test_normalize_exp_values():
     from app.clients.blast_client import normalize_exp
@@ -424,8 +404,6 @@ def test_mock_blast_fallback():
     assert hits[0]["identity_percent"] == 100.0
 
 
-# ── Phase 6: Gene Visualization & IGV Sequence Enrichment Tests ───────────────
-
 def test_ncbi_extract_gene_location_falls_back_to_locationhist_and_strand():
     from app.clients.ncbi_client import NCBIClient
 
@@ -437,7 +415,7 @@ def test_ncbi_extract_gene_location_falls_back_to_locationhist_and_strand():
             {
                 "chraccver": "NC_000012.12",
                 "chrloc": "12",
-                "chrstart": 25250928,  # minus strand: chrstart > chrstop
+                "chrstart": 25250928,
                 "chrstop": 25205245,
             }
         ],
@@ -495,8 +473,6 @@ def test_find_local_sequence_ignores_gene_records_on_shared_chromosome(db_sessio
     from app.services.sequence_service import SequenceService
 
     seq_service = SequenceService(db=db_session)
-    # sample_gene is BRCA1 (data_type='gene') on NC_000017.11; querying NC_000017.11 for IGV
-    # must NOT return BRCA1's partial gene sequence as if it were the entire chromosome 17.
     assert seq_service._find_local_sequence("NC_000017.11") is None
 
 
@@ -557,7 +533,6 @@ async def test_gene_detail_resolves_prokaryotic_hsp70_without_esummary_genomicin
     service = GeneService(db_session)
 
     async def fake_get_gene_by_id(gene_id):
-        # Mirrors NCBI esummary for V3T34_RS05180 (gid=317907947): empty genomicinfo & locationhist
         return {
             "gene_id": "317907947",
             "symbol": "V3T34_RS05180",

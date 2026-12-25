@@ -56,7 +56,6 @@ export function Sidebar({
 
   return (
     <>
-      {/* Mobile backdrop */}
       {mobileOpen && (
         <div
           onClick={() => setMobileOpen(false)}
@@ -64,16 +63,13 @@ export function Sidebar({
         />
       )}
 
-      {/* Sidebar container */}
       <aside
         className={`fixed top-0 bottom-0 left-0 z-50 flex flex-col border-r border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-xl transition-all duration-300 ease-out shadow-[4px_0_24px_-4px_rgba(15,23,42,0.04)] dark:shadow-[4px_0_32px_-4px_rgba(0,0,0,0.4)] ${
           collapsed ? "w-20" : "w-72"
         } ${mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
       >
-        {/* Subtle top ambient glow */}
         <div className="pointer-events-none absolute top-0 left-0 right-0 h-32 bg-gradient-to-b from-cyan-500/[0.06] via-indigo-500/[0.03] to-transparent dark:from-cyan-500/[0.1] dark:via-indigo-500/[0.04]" />
 
-        {/* Header logo */}
         <div className="relative flex h-16 items-center justify-between px-4 border-b border-slate-200/60 dark:border-slate-800/70">
           <div className="flex items-center gap-3 overflow-hidden">
             <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 via-sky-500 to-indigo-600 text-white shadow-lg shadow-cyan-500/25 ring-1 ring-white/20">
@@ -103,7 +99,6 @@ export function Sidebar({
           </button>
         </div>
 
-        {/* Navigation list */}
         <nav className="relative flex-1 space-y-1.5 p-3 overflow-y-auto custom-scrollbar">
           <NavItem
             icon={LayoutDashboard}
@@ -142,7 +137,6 @@ export function Sidebar({
           />
         </nav>
 
-        {/* Bottom footer controls */}
         <div className="relative border-t border-slate-200/60 dark:border-slate-800/70 bg-slate-50/50 dark:bg-slate-900/40 p-3 space-y-3">
           {!collapsed && (
             <div className={`flex items-center justify-between rounded-xl p-2.5 ring-1 backdrop-blur-sm ${statusToneClass}`}>

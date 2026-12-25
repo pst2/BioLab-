@@ -12,7 +12,6 @@ UNIPROT_ENTRY_URL = "https://rest.uniprot.org/uniprotkb"
 
 
 class UniProtProvider(GeneProvider):
-    """Fallback/supplemental provider for protein and gene-function records."""
 
     name = "uniprot"
 
@@ -53,7 +52,6 @@ class UniProtProvider(GeneProvider):
         return [self._normalize_result(item, query) for item in payload.get("results", [])[:limit]]
 
     async def get_detail(self, accession: str) -> GeneResult | None:
-        """Return a UniProt record enriched with protein sequence, FASTA and features."""
         accession = str(accession or "").strip()
         if not accession:
             return None

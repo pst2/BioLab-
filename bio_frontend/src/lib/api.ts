@@ -116,8 +116,6 @@ export interface GeneDetail {
   genome_assembly?: string;
   taxid?: number;
   accession_version?: string;
-  /** NC_/NW_/NZ_ RefSeq chromosome accession for IGV.js, e.g. "NC_000005.10".
-   *  Populated only for NCBI Gene records. */
   genomic_accession?: string;
   aliases?: string[];
   sequence?: string;
@@ -173,8 +171,6 @@ export interface GenBankResult {
   format: string;
   raw: string;
 }
-
-// ── BLAST Similarity Search ────────────────────────────────────────────────────
 
 export interface BlastHit {
   accession: string;

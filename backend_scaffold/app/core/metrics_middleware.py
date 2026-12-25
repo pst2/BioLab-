@@ -9,7 +9,6 @@ from app.db.session import SessionLocal
 
 class RequestMetricsMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
-        # Ignore static files or favicon requests if any
         path = request.url.path
         if path.startswith("/static") or path == "/favicon.ico":
             return await call_next(request)
@@ -25,7 +24,6 @@ class RequestMetricsMiddleware(BaseHTTPMiddleware):
             raise
         finally:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            # Log metric safely into SQLite DB without breaking response
             try:
                 db = SessionLocal()
                 try:

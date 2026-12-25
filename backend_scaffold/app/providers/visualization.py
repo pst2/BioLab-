@@ -80,7 +80,6 @@ def build_gene_visualization(record: dict[str, Any]) -> dict[str, Any]:
             "end": end,
             "strand": record.get("strand"),
             "assembly": resolved_assembly,
-            # NC_/NW_/NZ_ or INSDC accession for IGV.js — may be None for non-NCBI records
             "genomic_accession": record.get("genomic_accession") or None,
         },
         "sequence_composition": stats,
@@ -90,7 +89,6 @@ def build_gene_visualization(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def enrich_with_sequence_fields(record: dict[str, Any], *, sequence_type: str = "genomic") -> dict[str, Any]:
-    # Ensure start <= end on the record itself
     start = _safe_int(record.get("start"))
     end = _safe_int(record.get("end"))
     if start is not None and end is not None and start > end:

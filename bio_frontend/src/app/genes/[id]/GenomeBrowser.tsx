@@ -1,23 +1,5 @@
 "use client";
 
-/**
- * GenomeBrowser — IGV.js integration for the Gene Detail Visualization tab.
- *
- * Rendering strategy:
- *  - IGV.js manipulates the DOM directly, so it cannot be rendered on the
- *    server.  We use a plain dynamic import() inside useEffect rather than
- *    next/dynamic (which would try to SSR the wrapper component).
- *  - The browser is destroyed on unmount via browser.dispose() / innerHTML=""
- *    to prevent memory leaks.
- *
- * Guard conditions (renders a friendly placeholder when unmet):
- *  - gene.genomic_accession must match ^(NC_|NW_|NZ_)
- *  - gene.start and gene.end must be defined
- *
- * FASTA URL format (proxied through Next.js → FastAPI):
- *  /api/v1/sequence/igv/fasta?accession={genomic_accession}&start={start-PADDING}&end={end+PADDING}
- */
-
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
   AlertCircle,
@@ -45,15 +27,10 @@ import {
 import type { GeneDetail } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-
-/** bp padding added on each side of the gene locus passed to IGV. */
 const LOCUS_PADDING = 5_000;
 
-/** Maximum initial chunk requested for IGV FASTA reference to ensure instant loading. */
 const MAX_INITIAL_CHUNK = 100_000;
 
-/** Common genome assembly versions for display */
 const ASSEMBLY_LABELS: Record<string, string> = {
   "GRCh38.p14": "GRCh38.p14 / hg38",
   "GRCh38": "GRCh38 / hg38",
@@ -64,13 +41,6 @@ const ASSEMBLY_LABELS: Record<string, string> = {
   "GRCm38": "GRCm38 / mm10",
 };
 
-/**
- * Regex for valid NCBI nuccore / RefSeq / INSDC nucleotide accessions.
- * Examples: NC_000005.10, NW_025791793.1, NM_007294.4, XM_020943662.2, MK570060.1,
- * OZ477478.1, CM000667.2, ABABU0315244.1.
- * Excludes plain gene symbols (EGFR, BRCA1, TP53, IL6, TIGAR), numeric Gene IDs (672),
- * Ensembl stable IDs (ENSG00000012048), and protein-only prefixes (NP_, XP_, WP_, YP_).
- */
 const REFSEQ_NUCCORE_RE = /^(?:AC|NC|NG|NT|NW|NZ|NM|NR|XM|XR)_\d{4,12}(?:\.\d+)?$/i;
 const INSDC_NUCCORE_RE = /^(?!ENS[A-Z]*\d)(?:[A-Za-z]{1}\d{5}|[A-Za-z]{2}\d{6,9}|[A-Za-z]{4,6}\d{6,12})(?:\.\d+)?$/;
 const CHROMOSOME_SCALE_ACC_RE = /^(?:AC|NC|NG|NT|NW|NZ)_\d+/i;
@@ -94,14 +64,11 @@ function extractCleanDnaSequence(raw?: string | null): string {
   return seq;
 }
 
-/** Loading stage definitions for progress display */
 const LOADING_STAGES = [
   { key: "stageLoadingIgv" as const, progress: 20 },
   { key: "stageFetchingSeq" as const, progress: 60 },
   { key: "stageRendering" as const, progress: 90 },
 ] as const;
-
-// ── Types ─────────────────────────────────────────────────────────────────────
 
 type BrowserStatus = "idle" | "loading" | "ready" | "error";
 type LoadingStage = 0 | 1 | 2 | 3;
@@ -110,16 +77,9 @@ interface GenomeBrowserProps {
   gene: GeneDetail;
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
 function computePaddedRange(start: number, end: number, sequenceLength?: number) {
-  // Clamp start/end to valid 1-based range
   const safeStart = Math.max(1, start);
   const safeEnd = Math.max(safeStart, end);
-  // IMPORTANT: sequenceLength is ONLY an upper coordinate boundary when the record itself
-  // starts at position 1 and spans [1..sequenceLength] (e.g. a standalone mRNA/contig).
-  // For chromosomal genes (where start >> 1 and sequenceLength is the gene's length, NOT
-  // the chromosome's length), clamping to sequenceLength would collapse paddedEnd < paddedStart!
   const hasStandaloneCeiling =
     Boolean(sequenceLength && sequenceLength > 0 && safeStart === 1 && sequenceLength >= safeEnd);
   const paddedStart = Math.max(1, safeStart > LOCUS_PADDING ? safeStart - LOCUS_PADDING : 1);
@@ -143,12 +103,6 @@ function buildFastaUrl(accession: string, start: number, end: number, sequenceLe
   return `/api/backend/api/v1/sequence/igv/fasta?${params.toString()}`;
 }
 
-/**
- * Build locus for IGV.js with indexed:false.
- * Because the FASTA is fetched as a fixed window (paddedStart..paddedEnd),
- * IGV treats it as starting at position 1.  The gene region within that
- * window is therefore offset-1 = (geneStart - paddedStart + 1).
- */
 function buildRelativeLocus(
   accession: string,
   start: number,
@@ -156,7 +110,6 @@ function buildRelativeLocus(
   sequenceLength?: number
 ): string {
   const { paddedStart, paddedEnd } = computePaddedRange(start, end, sequenceLength);
-  // Relative coordinates inside the fetched window
   const relStart = Math.max(1, start - paddedStart + 1);
   const relEnd = Math.min(end - paddedStart + 1, paddedEnd - paddedStart + 1);
   return `${accession}:${relStart}-${Math.max(relStart + 1, relEnd)}`;
@@ -168,8 +121,6 @@ function formatBp(bp: number): string {
   return `${bp} bp`;
 }
 
-// ── Sub-components ────────────────────────────────────────────────────────────
-
 function BrowserSkeleton({ stage }: { stage: LoadingStage }) {
   const { t } = useLanguage();
   const stageInfo = stage < 3 ? LOADING_STAGES[stage as 0 | 1 | 2] : undefined;
@@ -180,7 +131,6 @@ function BrowserSkeleton({ stage }: { stage: LoadingStage }) {
 
   return (
     <div className="flex flex-col gap-4 py-6 px-4 animate-fadeIn">
-      {/* Progress bar */}
       <div className="relative">
         <div className="h-1 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
           <div
@@ -196,9 +146,7 @@ function BrowserSkeleton({ stage }: { stage: LoadingStage }) {
         </div>
       </div>
 
-      {/* Skeleton tracks mimicking IGV layout */}
       <div className="rounded-xl border border-slate-200/60 dark:border-slate-700/60 bg-white dark:bg-slate-800/50 overflow-hidden">
-        {/* Fake navbar */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-slate-100 dark:border-slate-700/50">
           <div className="h-6 w-16 rounded-md bg-slate-200/80 dark:bg-slate-700/80" style={{ animation: "igvSkeletonPulse 1.5s ease infinite" }} />
           <div className="h-6 w-32 rounded-md bg-slate-200/80 dark:bg-slate-700/80" style={{ animation: "igvSkeletonPulse 1.5s ease infinite 150ms" }} />
@@ -206,15 +154,12 @@ function BrowserSkeleton({ stage }: { stage: LoadingStage }) {
           <div className="h-6 w-8 rounded-md bg-slate-200/80 dark:bg-slate-700/80" style={{ animation: "igvSkeletonPulse 1.5s ease infinite 300ms" }} />
           <div className="h-6 w-8 rounded-md bg-slate-200/80 dark:bg-slate-700/80" style={{ animation: "igvSkeletonPulse 1.5s ease infinite 400ms" }} />
         </div>
-        {/* Fake ruler */}
         <div className="px-3 py-2">
           <div className="igv-skeleton-ruler w-full" />
         </div>
-        {/* Fake sequence track */}
         <div className="px-3 py-1">
           <div className="igv-skeleton-track w-full" />
         </div>
-        {/* Fake annotation track */}
         <div className="px-3 py-2 space-y-1.5">
           <div className="igv-skeleton-track w-3/4" style={{ animationDelay: "200ms" }} />
           <div className="igv-skeleton-track w-5/6" style={{ animationDelay: "350ms", height: "32px" }} />
@@ -309,7 +254,6 @@ function installIgvNetworkInterceptors() {
   if (typeof window === "undefined" || (window as any).__igv_interceptor_installed) return;
   (window as any).__igv_interceptor_installed = true;
 
-  // 1. Intercept window.fetch for igv.org endpoints
   const originalFetch = window.fetch.bind(window);
   window.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
     const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as Request).url;
@@ -328,7 +272,6 @@ function installIgvNetworkInterceptors() {
     return originalFetch(input, init);
   };
 
-  // 2. Intercept XMLHttpRequest for igv.org endpoints (used by IGV's internal igvxhr)
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
 
@@ -413,8 +356,6 @@ async function loadIgvCreateBrowser(): Promise<(container: HTMLElement, options:
   });
 }
 
-// ── Toolbar Component ─────────────────────────────────────────────────────────
-
 function BrowserToolbar({
   browserRef,
   isFullscreen,
@@ -456,15 +397,12 @@ function BrowserToolbar({
     setLocusInput("");
   }, [locusInput, browserRef, accession]);
 
-  // Build NCBI Sequence Viewer URL
   const ncbiUrl = `https://www.ncbi.nlm.nih.gov/nuccore/${accession}?report=graph&from=${start}&to=${end}`;
-  // Build UCSC Genome Browser URL
   const chrLabel = chromosome?.startsWith("chr") ? chromosome : `chr${chromosome || "1"}`;
   const ucscUrl = `https://genome.ucsc.edu/cgi-bin/hgTracks?db=hg38&position=${chrLabel}:${start}-${end}`;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 py-2">
-      {/* Zoom controls */}
       <div className="flex items-center rounded-lg border border-slate-200/60 dark:border-slate-700/60 overflow-hidden">
         <button
           onClick={handleZoomIn}
@@ -483,7 +421,6 @@ function BrowserToolbar({
         </button>
       </div>
 
-      {/* Jump to locus */}
       {showLocusInput ? (
         <div className="flex items-center gap-1">
           <input
@@ -509,16 +446,13 @@ function BrowserToolbar({
         </button>
       )}
 
-      {/* Toggle tracks */}
       <button onClick={onToggleTracks} className={`igv-toolbar-btn ${!tracksVisible ? "active" : ""}`}>
         {tracksVisible ? <Eye /> : <EyeOff />}
         <span className="hidden sm:inline">{t("browser.toggleTracks")}</span>
       </button>
 
-      {/* Spacer */}
       <div className="flex-1" />
 
-      {/* External links */}
       <a href={ncbiUrl} target="_blank" rel="noopener noreferrer" className="igv-toolbar-btn">
         <Globe />
         <span className="hidden sm:inline">{t("browser.openInNcbi")}</span>
@@ -528,7 +462,6 @@ function BrowserToolbar({
         <span className="hidden sm:inline">{t("browser.openInUcsc")}</span>
       </a>
 
-      {/* Fullscreen */}
       <button onClick={onToggleFullscreen} className="igv-toolbar-btn">
         {isFullscreen ? <Minimize2 /> : <Maximize2 />}
         <span className="hidden sm:inline">{isFullscreen ? t("browser.exitFullscreen") : t("browser.fullscreen")}</span>
@@ -536,8 +469,6 @@ function BrowserToolbar({
     </div>
   );
 }
-
-// ── Status Bar Component ──────────────────────────────────────────────────────
 
 function BrowserStatusBar({
   accession,
@@ -565,13 +496,11 @@ function BrowserStatusBar({
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Fallback
     }
   }, [accession, chrLabel, start, end]);
 
   return (
     <div className="igv-status-bar">
-      {/* Accession */}
       <span className="igv-status-item" title={t("browser.accession")}>
         <Dna className="h-3 w-3 text-cyan-500" />
         {accession}
@@ -579,7 +508,6 @@ function BrowserStatusBar({
 
       <span className="igv-status-divider" />
 
-      {/* Coordinates */}
       <span className="igv-status-item" title={t("browser.coordinates")}>
         <MapPin className="h-3 w-3 text-indigo-500" />
         {locusStr}
@@ -587,20 +515,16 @@ function BrowserStatusBar({
 
       <span className="igv-status-divider" />
 
-      {/* Length */}
       <span className="igv-status-item" title={t("browser.sequenceLength")}>
         {formatBp(length)}
       </span>
 
-      {/* Strand */}
       <span className="igv-status-item" title={t("browser.strand")}>
         {strand} {t("browser.strand").toLowerCase()}
       </span>
 
-      {/* Spacer */}
       <div className="flex-1" />
 
-      {/* Copy coordinates */}
       <button
         onClick={handleCopy}
         className="igv-toolbar-btn text-[10px] py-0.5 px-1.5"
@@ -621,8 +545,6 @@ function BrowserStatusBar({
     </div>
   );
 }
-
-// ── Protein Structure Card ────────────────────────────────────────────────────
 
 function ProteinStructureCard({ gene }: { gene: GeneDetail }) {
   const { t } = useLanguage();
@@ -658,7 +580,6 @@ function ProteinStructureCard({ gene }: { gene: GeneDetail }) {
         )}
       </div>
 
-      {/* Action cards to AlphaFold, UniProtKB, PDB */}
       <div className="mt-5 grid gap-4 sm:grid-cols-3">
         <a
           href={uniprotId ? `https://alphafold.ebi.ac.uk/entry/${uniprotId}` : `https://alphafold.ebi.ac.uk/search/text/${encodeURIComponent(gene.symbol || gene.name || "")}`}
@@ -730,7 +651,6 @@ function ProteinStructureCard({ gene }: { gene: GeneDetail }) {
         </a>
       </div>
 
-      {/* Sequence architecture track */}
       {length > 0 && (
         <div className="mt-6 rounded-xl border border-slate-200/60 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-4">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
@@ -749,8 +669,6 @@ function ProteinStructureCard({ gene }: { gene: GeneDetail }) {
     </section>
   );
 }
-
-// ── Main Component ────────────────────────────────────────────────────────────
 
 export function GenomeBrowser({ gene }: GenomeBrowserProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -773,7 +691,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
 
   const localDnaSequence = !isProtein ? extractCleanDnaSequence(gene.sequence || gene.fasta) : "";
 
-  // Resolve remote NCBI nuccore accession ONLY when it is a genuine RefSeq/INSDC nucleotide accession.
   const locationGenomicAcc = gene.visualization?.location?.genomic_accession;
   const remoteNuccoreAccession =
     (isValidNuccoreAccession(gene.genomic_accession) ? gene.genomic_accession.trim() : undefined) ||
@@ -783,7 +700,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     (isValidNuccoreAccession(String(gene.external_id || "")) ? String(gene.external_id).trim() : undefined) ||
     (isValidNuccoreAccession(gene.symbol) ? gene.symbol.trim() : undefined);
 
-  // Ensembl stable IDs (ENSG*, ENST*, etc.) are also supported by /api/v1/sequence/igv/fasta
   const ensemblId =
     /^ENS[A-Z]*\d{6,}(?:\.\d+)?$/i.test(String(gene.gene_id || ""))
       ? String(gene.gene_id).trim()
@@ -798,7 +714,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     gene.start >= 1 &&
     gene.end >= gene.start;
 
-  // Don't fetch position 1..50,000 (telomere Ns) of a whole chromosome when a gene's coordinates are unknown
   const canUseRemoteNuccore = Boolean(
     remoteNuccoreAccession && (!isChromosomeRef || hasExplicitCoords)
   );
@@ -817,17 +732,14 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
   const chromosome =
     gene.chromosome && gene.chromosome.toLowerCase() !== "unknown" ? gene.chromosome : "1";
 
-  // Supported whenever we have a valid remote nuccore region, an Ensembl ID, or an in-memory DNA sequence
   const isSupported = Boolean(accession && (canUseRemoteNuccore || ensemblId || localDnaSequence.length > 0));
 
-  // Toggle tracks visibility
   const handleToggleTracks = useCallback(() => {
     const browser = browserInstanceRef.current;
     if (!browser) return;
     const container = containerRef.current;
     if (!container) return;
 
-    // Toggle track containers visibility
     const trackDivs = container.querySelectorAll(".igv-track-container");
     trackDivs.forEach((el: Element) => {
       (el as HTMLElement).style.display = tracksVisible ? "none" : "";
@@ -835,7 +747,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     setTracksVisible(!tracksVisible);
   }, [tracksVisible]);
 
-  // Fullscreen toggle — keep container mounted and notify IGV of resize
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => !prev);
     requestAnimationFrame(() => {
@@ -844,7 +755,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     });
   }, []);
 
-  // Escape key to exit fullscreen
   useEffect(() => {
     if (!isFullscreen) return;
     const handler = (e: KeyboardEvent) => {
@@ -890,11 +800,11 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
 
     (async () => {
       try {
-        setLoadingStage(0); // Loading IGV.js
+        setLoadingStage(0);
         const createBrowserFn = await loadIgvCreateBrowser();
 
         if (cancelled) return;
-        setLoadingStage(1); // Fetching / preparing sequence
+        setLoadingStage(1);
 
         const seqLen = gene.sequence_length || localDnaSequence.length || undefined;
         let fastaURL = "";
@@ -903,8 +813,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         let geneRelStart = 1;
         let geneRelEnd = 2;
 
-        // Prefer instant in-memory Blob FASTA whenever we already hold the full sequence for a
-        // standalone record or non-nuccore gene (Ensembl, BV-BRC, local DB)
         const useDirectLocalSequence =
           localDnaSequence.length > 0 &&
           (!canUseRemoteNuccore || (!isChromosomeRef && !gene.sequence_preview && start === 1));
@@ -921,7 +829,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           const { paddedStart, paddedEnd } = computePaddedRange(start, end, seqLen);
           const remoteUrl = buildFastaUrl(accession, start, end, seqLen);
 
-          // Pre-check remote FASTA so we can gracefully fall back to in-memory sequence on HTTP 429/502
           let remoteOk = true;
           let remoteErrorDetail = "";
           if (localDnaSequence.length > 0) {
@@ -1001,7 +908,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           },
         ];
 
-        // Add Transcript / Exon structure track when transcripts are available (e.g. Ensembl)
         const transcripts = gene.transcripts || gene.visualization?.transcripts || [];
         if (Array.isArray(transcripts) && transcripts.length > 0 && windowStart >= 1) {
           const exonFeatures: Array<Record<string, unknown>> = [];
@@ -1048,9 +954,8 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           }
         }
 
-        setLoadingStage(2); // Rendering
+        setLoadingStage(2);
 
-        // Ensure container is empty before mounting a fresh IGV instance
         container.innerHTML = "";
 
         browser = await createBrowserFn(container, {
@@ -1076,7 +981,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           browserInstanceRef.current = browser;
           setLoadingStage(3);
           setStatus("ready");
-          // Notify IGV on the next animation frame so canvas viewports paint with full width
           requestAnimationFrame(() => {
             if (!cancelled) {
               browser?.visibilityChange?.();
@@ -1110,12 +1014,9 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
           container.innerHTML = "";
         }
       } catch {
-        // Silently ignore teardown errors
       }
     };
   }, [isProtein, isSupported, accession, canUseRemoteNuccore, ensemblId, isChromosomeRef, hasExplicitCoords, start, end, chromosome, localDnaSequence, retryKey]);
-
-  // ── Render ──────────────────────────────────────────────────────────────────
 
   if (isProtein) {
     return <ProteinStructureCard gene={gene} />;
@@ -1166,7 +1067,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         </div>
       )}
 
-      {/* Toolbar — only visible when IGV is ready */}
       {status === "ready" && (
         <BrowserToolbar
           browserRef={browserInstanceRef}
@@ -1181,7 +1081,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         />
       )}
 
-      {/* IGV.js mounts here — NEVER use display:none while createBrowser runs, or clientWidth===0! */}
       <div className={`igv-browser-wrapper ${status === "ready" ? "igv-glow" : ""}`}>
         <div
           ref={containerRef}
@@ -1195,7 +1094,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
         />
       </div>
 
-      {/* Status bar — visible when ready */}
       {status === "ready" && (
         <BrowserStatusBar
           accession={accession!}
@@ -1222,8 +1120,6 @@ export function GenomeBrowser({ gene }: GenomeBrowserProps) {
     </section>
   );
 }
-
-// ── Small helpers ─────────────────────────────────────────────────────────────
 
 function SectionHeader({ children }: { children?: React.ReactNode }) {
   const { t } = useLanguage();

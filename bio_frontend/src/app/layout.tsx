@@ -18,7 +18,6 @@ export const metadata: Metadata = {
   description: "Next-generation gene search, sequence analysis, and bioinformatics visualization platform.",
 };
 
-/* Inline script to apply dark class and language before first paint */
 const initScript = `
 (function(){
   try {

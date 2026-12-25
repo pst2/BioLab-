@@ -4,9 +4,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from "react-dom";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 
-/* ═══════════════════════════════════════════
-   TYPES
-═══════════════════════════════════════════ */
 type ToastType = "success" | "error" | "info";
 
 interface ToastItem {
@@ -23,15 +20,11 @@ interface ToastAPI {
   info: (message: string, duration?: number) => void;
 }
 
-/* ═══════════════════════════════════════════
-   CONTEXT
-═══════════════════════════════════════════ */
 const ToastContext = createContext<ToastAPI | null>(null);
 
 export function useToast(): ToastAPI {
   const ctx = useContext(ToastContext);
   if (!ctx) {
-    // Return a no-op toast outside provider
     return {
       success: () => {},
       error: () => {},
@@ -41,9 +34,6 @@ export function useToast(): ToastAPI {
   return ctx;
 }
 
-/* ═══════════════════════════════════════════
-   ICONS
-═══════════════════════════════════════════ */
 const ICONS: Record<ToastType, typeof CheckCircle2> = {
   success: CheckCircle2,
   error: AlertCircle,
@@ -56,9 +46,6 @@ const TONE: Record<ToastType, string> = {
   info: "toast-info",
 };
 
-/* ═══════════════════════════════════════════
-   SINGLE TOAST
-═══════════════════════════════════════════ */
 function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: number) => void }) {
   const Icon = ICONS[item.type];
   const progressRef = useRef<HTMLDivElement>(null);
@@ -66,7 +53,6 @@ function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: number) =
   useEffect(() => {
     const el = progressRef.current;
     if (!el) return;
-    // Force reflow then start animation
     el.style.transition = "none";
     el.style.width = "100%";
     void el.offsetHeight;
@@ -94,9 +80,6 @@ function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: number) =
   );
 }
 
-/* ═══════════════════════════════════════════
-   PROVIDER
-═══════════════════════════════════════════ */
 const MAX_TOASTS = 4;
 
 export function ToastProvider({ children }: { children: ReactNode }) {

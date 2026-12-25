@@ -60,7 +60,6 @@ class ValidationError(AppException):
         super().__init__(message=message, error_code="INVALID_INPUT", status_code=422)
 
 
-
 async def app_exception_handler(_: Request, exc: AppException) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,

@@ -1,9 +1,3 @@
-"""local first bioinformatics workspace
-
-Revision ID: 0002_local_first_workspace
-Revises: 0001_initial_schema
-Create Date: 2026-05-15
-"""
 from __future__ import annotations
 
 from alembic import op

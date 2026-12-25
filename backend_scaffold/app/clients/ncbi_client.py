@@ -19,21 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class NCBIRateLimitError(RuntimeError):
-    """Raised when NCBI redirects to abuse.shtml or returns HTTP 429."""
-
-# ----------------------------------------------------------------------- #
-# Shared async client                                                       #
-#                                                                           #
-# httpx.AsyncClient is created once per NCBIClient instance (which is      #
-# instantiated per-request via FastAPI's dependency injection).             #
-#                                                                           #
-# Using a context-manager per call (the old pattern) tears down and         #
-# rebuilds the TCP connection on every NCBI request — wasteful when a       #
-# single search does esearch + esummary back-to-back.                       #
-#                                                                           #
-# The client is entered/exited via async with so it is always cleaned up,   #
-# even if an exception occurs mid-request.                                  #
-# ----------------------------------------------------------------------- #
+    pass
 
 
 class NCBIClient:
@@ -42,14 +28,11 @@ class NCBIClient:
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
 
-    # Minimum seconds between NCBI requests (NCBI allows 3/sec without API key,
-    # 10/sec with one).  Being conservative avoids the abuse-shtml redirect.
     _MIN_REQUEST_INTERVAL: float = 0.38
     _last_request_time: float = 0.0
     _throttle_locks: dict[int, asyncio.Lock] = {}
 
     async def _get_client(self) -> httpx.AsyncClient:
-        """Return (and lazily create) the shared async client."""
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 timeout=settings.NCBI_TIMEOUT,
@@ -59,14 +42,10 @@ class NCBIClient:
         return self._client
 
     async def close(self) -> None:
-        """Explicitly close the underlying client (call from lifespan if needed)."""
         if self._client and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
 
-    # ------------------------------------------------------------------- #
-    # Public API                                                            #
-    # ------------------------------------------------------------------- #
 
     async def ping(self) -> bool:
         await self._get_json("einfo.fcgi", {"retmode": "json"})
@@ -130,7 +109,6 @@ class NCBIClient:
         return results
 
     async def get_gene_by_id(self, gene_id: str, *, include_sequence: bool = False) -> dict[str, Any] | None:
-        """Fetch a single NCBI Gene record by Gene ID (used by the detail page)."""
         gene_id = str(gene_id).strip()
         if not gene_id:
             return None
@@ -147,12 +125,9 @@ class NCBIClient:
             uids = result_map.get("uids", [])
             if uids and isinstance(uids, list):
                 item = result_map.get(str(uids[0]), {})
-        # NCBI returns {"error": "cannot get document summary"} when the UID does not
-        # exist in the gene database (e.g. it is a nuccore/protein UID instead).
         if not item or "error" in item:
             return None
 
-        # If this Gene ID was merged/replaced into a newer active Gene ID (currentid), follow it
         current_id = str(item.get("currentid") or "").strip()
         if current_id and current_id.isdigit() and current_id != str(item.get("uid", gene_id)) and not item.get("genomicinfo"):
             try:
@@ -206,9 +181,6 @@ class NCBIClient:
         return record
 
     async def resolve_missing_gene_locus(self, record: dict[str, Any]) -> dict[str, Any]:
-        """Resolve genomic_accession, start, end, strand (and fallback transcript/protein)
-        for prokaryotic WGS (NZ_*), viral, organellar, or unplaced NCBI Gene records where
-        `esummary` leaves `genomicinfo` and `locationhist` empty (e.g. V3T34_RS05180, AC24QN_RS19890)."""
         if record.get("genomic_accession") and record.get("start") is not None and record.get("end") is not None:
             return record
 
@@ -220,8 +192,6 @@ class NCBIClient:
         transcript_acc: str | None = None
         protein_acc: str | None = None
 
-        # Stage 1: Parse Entrezgene XML (efetch db=gene retmode=xml) — works for NZ_* prokaryotic
-        # contigs, plasmids, viral genomes, and draft scaffolds (~4 KB XML).
         if gene_id and gene_id.isdigit():
             try:
                 xml_text = await self._get_text(
@@ -247,7 +217,6 @@ class NCBIClient:
             except Exception as exc:
                 logger.warning("Entrezgene XML locus fallback failed for gene_id=%s: %s", gene_id, exc)
 
-        # Stage 2: Search nuccore by locus_tag / gene symbol + organism and parse compact Feature Table
         if symbol and not symbol.lower().startswith("gene "):
             nuccore_queries: list[str] = [f'"{symbol}"[Locus Tag]']
             for alias in aliases[:2]:
@@ -275,7 +244,6 @@ class NCBIClient:
                             continue
                         slen = int(n_item.get("slen") or 0)
 
-                        # Standalone transcript (NM_/XM_/NR_/XR_) -> use full record directly
                         if acc_ver.upper().startswith(("NM_", "XM_", "NR_", "XR_")) and slen > 0:
                             record["genomic_accession"] = acc_ver
                             record["accession_version"] = record.get("accession_version") or acc_ver
@@ -283,7 +251,6 @@ class NCBIClient:
                             record["end"] = slen
                             return record
 
-                        # Contig / chromosome -> parse compact Feature Table (rettype=ft)
                         ft_text = await self._get_text(
                             "efetch.fcgi",
                             {"db": "nuccore", "id": acc_ver, "rettype": "ft", "retmode": "text"},
@@ -301,7 +268,6 @@ class NCBIClient:
                             record["strand"] = ft_loc["strand"]
                             return record
 
-                        # Small single-gene nucleotide record (<= 15 kb)
                         if 0 < slen <= 15_000:
                             record["genomic_accession"] = acc_ver
                             record["accession_version"] = record.get("accession_version") or acc_ver
@@ -313,7 +279,6 @@ class NCBIClient:
                 except Exception as exc:
                     logger.debug("Nuccore locus_tag fallback failed for term=%s: %s", term, exc)
 
-        # Stage 3: Fallback to transcript or protein product found in Entrezgene XML
         if transcript_acc:
             try:
                 fasta_text = await self.fetch_sequence_fasta(transcript_acc, db="nuccore")
@@ -357,8 +322,6 @@ class NCBIClient:
         return record
 
     def _parse_entrezgene_xml_locus(self, xml_text: str) -> dict[str, Any]:
-        """Extract genomic contig accession, 1-based start/end, strand, assembly, and product
-        accessions from NCBI Entrezgene XML."""
         out: dict[str, Any] = {}
         if not xml_text or "<Entrezgene" not in xml_text:
             return out
@@ -376,7 +339,6 @@ class NCBIClient:
         if asm_match:
             out["assembly"] = clean_assembly_value(asm_match.group(1))
 
-        # Walk Gene-commentary blocks inside Entrezgene_locus first, then full document
         locus_nodes = root.findall(".//Entrezgene_locus//Gene-commentary")
         all_nodes = locus_nodes + [n for n in root.findall(".//Gene-commentary") if n not in locus_nodes]
 
@@ -395,7 +357,6 @@ class NCBIClient:
             elif upper_acc.startswith(("NP_", "XP_", "WP_", "YP_")) and not out.get("protein_accession"):
                 out["protein_accession"] = full_acc
 
-            # Check direct Seq-interval under Gene-commentary_seqs
             if not out.get("genomic_accession") and not upper_acc.startswith(("NP_", "XP_", "WP_", "YP_")):
                 intervals = node.findall("./Gene-commentary_seqs//Seq-interval")
                 if intervals:
@@ -435,8 +396,6 @@ class NCBIClient:
         gene_id: str | None = None,
         names: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Parse NCBI 5-column Feature Table (`rettype=ft`) to locate a gene/CDS interval
-        matching `GeneID:{gene_id}` or `locus_tag` / `old_locus_tag` / `gene`."""
         if not ft_text:
             return None
         target_gid = f"geneid:{gene_id}".lower() if gene_id else ""
@@ -479,8 +438,6 @@ class NCBIClient:
         return None
 
     async def populate_gene_region_sequence(self, record: dict[str, Any]) -> dict[str, Any]:
-        """Fetch the genomic FASTA slice (or a 25 kb 5'-anchored preview for large genes) so
-        GC content, nucleotide composition, FASTA viewer, and offline IGV fallback work."""
         genomic_acc = str(record.get("genomic_accession") or "").strip()
         start = record.get("start")
         end = record.get("end")
@@ -539,12 +496,6 @@ class NCBIClient:
         *,
         try_databases: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Attempt to fetch an NCBI record from nuccore or protein databases.
-
-        This is a fallback for when get_gene_by_id returns None because the
-        numeric UID or accession belongs to a nucleotide/protein record.
-        Tries each database in order and returns the first successful hit.
-        """
         record_id = str(record_id).strip()
         if not record_id:
             return None
@@ -568,7 +519,6 @@ class NCBIClient:
                 if not item or "error" in item:
                     continue
 
-                # Determine data_type from db
                 ncbi_type = "nucleotide" if db == "nuccore" else "protein"
                 internal_uid = str(item.get("uid", record_id))
                 caption = item.get("caption") or item.get("accessionversion") or record_id
@@ -580,7 +530,6 @@ class NCBIClient:
                 slen = item.get("slen")
                 raw_taxid = item.get("taxid")
 
-                # Extract cleaner gene symbol from title if present, e.g. "(KRAS)" or "GN=KRAS"
                 extracted_symbol = caption
                 paren_match = re.search(r"\(([A-Za-z0-9_-]{2,15})\)", title)
                 if paren_match:
@@ -620,27 +569,20 @@ class NCBIClient:
                         record["start"] = 1
                         record["end"] = length_val
 
-                # Attempt to fetch FASTA sequence.
-                # - Full fetch for sequences up to 200 kbp / 200 kaa
-                # - Preview fetch (first 10 kbp) for larger sequences so that
-                #   GC content and base-composition can still be visualised.
                 if slen:
                     try:
                         seq_len_int = int(slen)
                         if seq_len_int <= 200_000:
                             fasta_text = await self.fetch_sequence_fasta(caption, db=db)
                         else:
-                            # Large sequence — fetch first 10_000 bp as preview
                             fasta_text = await self.fetch_sequence_fasta_region(
                                 caption, start=1, end=10_000, db=db
                             )
                         if fasta_text and fasta_text.startswith(">"):
                             record["fasta"] = fasta_text
-                            # Extract bare sequence for stats
                             seq_lines = [ln for ln in fasta_text.splitlines() if ln and not ln.startswith(">")]
                             record["sequence"] = "".join(seq_lines)
                             if seq_len_int > 200_000:
-                                # Mark as preview so the UI can inform the user
                                 record["sequence_preview"] = True
                     except Exception:
                         pass
@@ -657,11 +599,6 @@ class NCBIClient:
         search_by: str = "name",
         organism: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Search Gene, Nucleotide or Protein records through NCBI E-utilities.
-
-        data_type accepts the UI values: gene, nucleotide, protein.
-        search_by accepts: name or id.
-        """
         ncbi_db = self._normalize_bio_database(data_type)
         normalized_type = self._normalize_bio_type(data_type)
         query = str(query).strip()
@@ -711,12 +648,6 @@ class NCBIClient:
         term: str,
         retmax: int | None = None,
     ) -> list[str]:
-        """Return internal NCBI UIDs from esearch.
-
-        NCBI ESummary works most reliably with internal numeric UIDs.
-        For nucleotide/protein accessions such as NM_007294 or NP_009225,
-        we first resolve the accession to UID with ESearch, then call ESummary.
-        """
         search_params: dict[str, Any] = {
             "db": database,
             "term": term,
@@ -737,14 +668,6 @@ class NCBIClient:
         query: str,
         organism: str | None = None,
     ) -> list[str]:
-        """Resolve user-entered ID/accession to NCBI internal UID(s).
-
-        Gene IDs are usually numeric UIDs and can be sent directly to ESummary.
-        Nucleotide/protein IDs typed by users are often accessions
-        (for example NM_007294 or NP_009225), not UIDs. Sending those directly
-        to ESummary may return an HTTP error, which previously surfaced as
-        NCBI_UNAVAILABLE. This resolver prevents that by using ESearch first.
-        """
         value = str(query).strip()
         if not value:
             return []
@@ -767,8 +690,6 @@ class NCBIClient:
                     return ids
             return []
 
-        # Non-numeric Gene values in ID mode are probably symbols/accessions.
-        # Resolve them through ESearch instead of sending them directly to ESummary.
         term = value
         if organism:
             term = f"{value} AND {organism}[Organism]"
@@ -868,7 +789,6 @@ class NCBIClient:
         if not id_list:
             return []
 
-        # ── Step 1: esummary for metadata (title, journal, dates, DOIs) ── #
         summary_params: dict[str, Any] = {
             "db": "pubmed",
             "id": ",".join(id_list),
@@ -877,7 +797,6 @@ class NCBIClient:
         summary_data = await self._get_json("esummary.fcgi", summary_params)
         result_map = summary_data.get("result", {})
 
-        # ── Step 2: efetch XML for abstracts (esummary does not return them) ── #
         abstract_map: dict[str, str] = {}
         mesh_map: dict[str, list[str]] = {}
         keyword_map: dict[str, list[str]] = {}
@@ -914,7 +833,6 @@ class NCBIClient:
         return results
 
     def _parse_pubmed_xml(self, xml_text: str) -> tuple[dict[str, str], dict[str, list[str]], dict[str, list[str]]]:
-        """Parse PubMed efetch XML to extract abstracts, MeSH terms, and keywords."""
         abstract_map: dict[str, str] = {}
         mesh_map: dict[str, list[str]] = {}
         keyword_map: dict[str, list[str]] = {}
@@ -930,7 +848,6 @@ class NCBIClient:
                     continue
                 pmid = pmid_el.text.strip()
 
-                # Abstract
                 abstract_parts: list[str] = []
                 for abs_text in article.findall(".//AbstractText"):
                     label = abs_text.get("Label", "")
@@ -942,7 +859,6 @@ class NCBIClient:
                 if abstract_parts:
                     abstract_map[pmid] = " ".join(abstract_parts)
 
-                # MeSH terms
                 mesh_terms: list[str] = []
                 for mesh in article.findall(".//MeshHeading/DescriptorName"):
                     if mesh.text:
@@ -950,7 +866,6 @@ class NCBIClient:
                 if mesh_terms:
                     mesh_map[pmid] = mesh_terms
 
-                # Keywords
                 kw_list: list[str] = []
                 for kw in article.findall(".//Keyword"):
                     if kw.text:
@@ -979,11 +894,6 @@ class NCBIClient:
         db: str = "nuccore",
         strand: int | None = None,
     ) -> str:
-        """Fetch a FASTA sequence for a specific genomic region.
-
-        Uses NCBI efetch seq_start / seq_stop parameters (1-based, inclusive).
-        When start/end are None the full record is returned.
-        """
         params: dict[str, Any] = {
             "db": db,
             "id": accession,
@@ -1007,9 +917,6 @@ class NCBIClient:
         }
         return await self._get_text("efetch.fcgi", params)
 
-    # ------------------------------------------------------------------- #
-    # Private helpers                                                        #
-    # ------------------------------------------------------------------- #
 
     async def resolve_assembly_name(
         self,
@@ -1018,7 +925,6 @@ class NCBIClient:
         taxid: int | str | None = None,
         organism: str | None = None,
     ) -> str | None:
-        """Resolve a human-readable genome assembly label via NCBI Assembly E-utilities."""
         queries: list[str] = []
         acc_clean = clean_assembly_value(assembly_acc)
         if acc_clean:
@@ -1048,7 +954,6 @@ class NCBIClient:
                 if asm_acc:
                     return asm_acc
             except NCBIRateLimitError:
-                # Fail fast if NCBI is actively rate-limiting so detail pages don't stall
                 break
             except Exception:
                 continue
@@ -1080,8 +985,6 @@ class NCBIClient:
         return None
 
     def _extract_gene_location(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Extract genomic_accession, 1-based start/end, strand, and chromosome from
-        NCBI Gene ESummary (`genomicinfo` first, falling back to `locationhist`)."""
         genomic_accession: str | None = None
         gene_start: int | None = None
         gene_end: int | None = None
@@ -1205,7 +1108,6 @@ class NCBIClient:
         return response.text
 
     async def _throttle(self) -> None:
-        """Enforce minimum interval between consecutive NCBI requests across concurrent coroutines."""
         loop = asyncio.get_running_loop()
         loop_id = id(loop)
         lock = NCBIClient._throttle_locks.get(loop_id)
@@ -1225,7 +1127,6 @@ class NCBIClient:
         request_params = dict(params)
         if settings.NCBI_API_KEY:
             request_params["api_key"] = settings.NCBI_API_KEY
-        # NCBI best practice: identify the tool and contact email
         request_params.setdefault("tool", settings.APP_NAME.replace(" ", "_"))
         request_params.setdefault("email", settings.BLAST_CONTACT_EMAIL)
 
@@ -1240,7 +1141,6 @@ class NCBIClient:
                 )
                 response = await client.get(url, params=request_params)
 
-                # Detect NCBI abuse/rate-limit redirect or HTTP 429
                 final_url = str(response.url)
                 is_abuse_redirect = "misuse.ncbi.nlm.nih.gov" in final_url or "abuse" in final_url
                 if is_abuse_redirect or response.status_code == 429:
@@ -1249,8 +1149,6 @@ class NCBIClient:
                         "Consider setting NCBI_API_KEY in .env for higher limits."
                     )
                     logger.warning(msg)
-                    # An abuse.shtml redirect is an IP-level cooldown that immediate retries only worsen;
-                    # fail fast so fallback providers (Ensembl / UniProt / BV-BRC / cache) take over quickly.
                     if is_abuse_redirect:
                         raise NCBIRateLimitError(msg)
                     if attempt < settings.NCBI_RETRY_COUNT:

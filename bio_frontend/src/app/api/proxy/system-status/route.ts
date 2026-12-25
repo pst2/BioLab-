@@ -1,11 +1,3 @@
-// Route Handler: /api/proxy/system-status
-//
-// Proxies GET requests to the backend /api/v1/system/status and injects the
-// X-API-Key header server-side, so the secret key is never sent to the browser.
-//
-// Environment variable (server-only, no NEXT_PUBLIC_ prefix):
-//   API_SECRET_KEY=your-key-here   (set in .env.local)
-
 import { NextResponse } from "next/server";
 
 const BACKEND_URL =

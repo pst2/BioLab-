@@ -32,7 +32,6 @@ PLANT_KEYWORDS = {
 
 
 class GeneProviderOrchestrator:
-    """Runs NCBI first, then trusted providers when NCBI is unavailable or empty."""
 
     def __init__(self) -> None:
         self.ensembl = EnsemblProvider()
@@ -126,14 +125,11 @@ class GeneProviderOrchestrator:
             return [self.bvbrc, self.uniprot]
 
         if any(keyword in text for keyword in PLANT_KEYWORDS):
-            # Phytozome can be added later behind this same provider interface.
-            # UniProt is safe here because it covers plant proteins/functions.
             return [self.uniprot]
 
         if any(keyword in text for keyword in HUMAN_ANIMAL_KEYWORDS):
             return [self.ensembl, self.uniprot]
 
-        # Unknown organism: try broad providers from most gene-like to most broad.
         return [self.ensembl, self.uniprot, self.bvbrc]
 
     def _ensure_source(self, item: GeneResult, source: str) -> GeneResult:

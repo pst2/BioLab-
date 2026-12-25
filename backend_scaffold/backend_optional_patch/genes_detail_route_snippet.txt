@@ -1,5 +1,3 @@
-# Add this route below /search in backend_scaffold/app/api/routes/genes.py
-
 @router.get("/{gene_id}")
 @limiter.limit(settings.RATE_LIMIT_SEARCH)
 async def get_gene_detail(

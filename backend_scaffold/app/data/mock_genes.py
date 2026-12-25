@@ -51,8 +51,6 @@ MOCK_GENES = {
         }
     ],
 
-    # Common Homo sapiens nucleotide/protein accessions used by the UI demo.
-    # These records are returned only when NCBI is unavailable or local_only is used.
     "nm_007294": [
         {
             "id": "NM_007294",

@@ -1,42 +1,33 @@
-# Python cache
 __pycache__/
 *.py[cod]
 *.pyo
 *.pyd
 
-# Virtual environments
 .venv/
 venv/
 env/
 
-# Secrets — KHÔNG bao giờ đưa vào image
 .env
 .env.local
 .env.*.local
 
-# SQLite database (DB tạo mới khi container chạy)
 *.db
 *.sqlite
 *.sqlite3
 
-# Test
 .pytest_cache/
 .coverage
 htmlcov/
 tests/
 
-# IDE
 .vscode/
 .idea/
 
-# Logs
 *.log
 
-# Build artifacts
 dist/
 build/
 *.egg-info/
 
-# File Docker (không cần copy vào image)
 Dockerfile
 .dockerignore

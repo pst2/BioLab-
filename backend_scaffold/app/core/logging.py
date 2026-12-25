@@ -5,12 +5,6 @@ import os
 
 
 def configure_logging() -> None:
-    """Configure root logger.
-
-    Log level is controlled by the LOG_LEVEL environment variable
-    (default: INFO). In DEBUG mode the app also sets SQLAlchemy echo
-    via the engine config — this function does not touch that.
-    """
     level_name = os.getenv("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
 
@@ -20,7 +14,6 @@ def configure_logging() -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    # Silence noisy third-party loggers unless we are at DEBUG level.
     if level > logging.DEBUG:
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)

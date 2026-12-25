@@ -63,7 +63,6 @@ function useCountUp(target: number | null | undefined, duration = 1000) {
   return displayValue;
 }
 
-/* ── Gradient configs per metric card ──────────────────────────────────── */
 const METRIC_GRADIENTS: {
   icon: LucideIcon;
   gradient: string;
@@ -96,7 +95,6 @@ const METRIC_GRADIENTS: {
   },
 ];
 
-/* ── Feature cards config ──────────────────────────────────────────────── */
 interface FeatureCard {
   icon: LucideIcon;
   titleKey: string;
@@ -187,12 +185,9 @@ export function DashboardPanel({
 
   return (
     <section className="space-y-6 animate-fadeIn">
-      {/* ── Premium Aurora Hero ─────────────────────────────────────────── */}
       <div className="relative overflow-hidden rounded-3xl hero-gradient min-h-[280px] md:min-h-[300px] shadow-xl shadow-slate-900/10 dark:shadow-black/40 border border-white/10">
-        {/* Mesh overlay */}
         <div className="absolute inset-0 hero-mesh" />
 
-        {/* Floating orbs */}
         <div
           className="floating-orb"
           style={{
@@ -227,7 +222,6 @@ export function DashboardPanel({
           }}
         />
 
-        {/* Grid pattern */}
         <div
           className="absolute inset-0 opacity-[0.05]"
           style={{
@@ -237,21 +231,17 @@ export function DashboardPanel({
           }}
         />
 
-        {/* Content */}
         <div className="relative z-10 p-7 md:p-11 flex flex-col justify-center">
           <div className="max-w-2xl">
-            {/* Badge */}
             <span className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-500/15 backdrop-blur-md px-4 py-1.5 text-[11px] font-bold text-cyan-200 tracking-wide shadow-sm shadow-cyan-500/10">
               <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
               {t("dashboard.badge")}
             </span>
 
-            {/* Title */}
             <h2 className="mt-5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:text-4xl leading-[1.15]">
               {t("dashboard.title")}
             </h2>
 
-            {/* CTAs */}
             <div className="mt-7 flex flex-wrap gap-3.5">
               <button
                 onClick={() => setActiveTab("search")}
@@ -270,7 +260,6 @@ export function DashboardPanel({
             </div>
           </div>
 
-          {/* Decorative Orbital DNA Visual (right side, hidden on mobile) */}
           <div className="hidden lg:flex absolute right-12 top-1/2 -translate-y-1/2 items-center justify-center">
             <div className="relative flex h-44 w-44 items-center justify-center">
               <div className="absolute inset-0 rounded-full border border-cyan-400/20 bg-cyan-500/5 backdrop-blur-xs animate-pulse" />
@@ -283,7 +272,6 @@ export function DashboardPanel({
         </div>
       </div>
 
-      {/* ── Glassmorphism Metric Cards ──────────────────────────────────── */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 stagger-children">
         {METRIC_GRADIENTS.map((config, idx) => (
           <MetricCard
@@ -301,7 +289,6 @@ export function DashboardPanel({
         ))}
       </div>
 
-      {/* ── Capabilities Feature Grid ──────────────────────────────────── */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {FEATURES.map((feature) => (
           <button
@@ -330,7 +317,6 @@ export function DashboardPanel({
         ))}
       </div>
 
-      {/* ── Quick Search Targets ────────────────────────────────────────── */}
       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-6 shadow-sm">
         <div className="flex items-center justify-between">
           <div>
@@ -366,7 +352,6 @@ export function DashboardPanel({
   );
 }
 
-/* ── Glassmorphism Metric Card ─────────────────────────────────────────── */
 function MetricCard({
   label,
   value,
@@ -390,10 +375,8 @@ function MetricCard({
 }) {
   return (
     <div className="group relative overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-5 shadow-sm metric-glow animate-fadeIn">
-      {/* Top gradient accent line */}
       <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${gradient} opacity-80 group-hover:opacity-100 transition-opacity`} />
 
-      {/* Subtle gradient overlay on hover */}
       <div
         className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500"
         style={{
@@ -402,7 +385,6 @@ function MetricCard({
       />
 
       <div className="relative z-10">
-        {/* Top row — label + icon */}
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {label}
@@ -420,7 +402,6 @@ function MetricCard({
           </div>
         </div>
 
-        {/* Value */}
         <div className="mt-3.5 min-h-[2.25rem] flex items-center">
           {loading ? (
             <div className="h-7 w-28 rounded-md skeleton-shimmer" />
@@ -431,12 +412,10 @@ function MetricCard({
           )}
         </div>
 
-        {/* Bottom — trend + sparkline */}
         <div className="mt-2.5 flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/60">
           <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[75%]">
             {trend}
           </p>
-          {/* Mini sparkline */}
           <div className="flex items-end gap-[2.5px] h-4">
             <div className={`sparkline-bar ${sparkColor} opacity-50`} />
             <div className={`sparkline-bar ${sparkColor} opacity-65`} />

@@ -153,7 +153,6 @@ export default function PubMedSearch() {
                         </p>
                       )}
 
-                      {/* Abstract (collapsible) */}
                       {article.abstract && (
                         <div style={{ marginTop: 12 }}>
                           <button
@@ -191,7 +190,6 @@ export default function PubMedSearch() {
                         </div>
                       )}
 
-                      {/* MeSH terms */}
                       {article.mesh_terms && article.mesh_terms.length > 0 && (
                         <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 4 }}>
                           {article.mesh_terms.slice(0, 6).map((term) => (
@@ -217,7 +215,6 @@ export default function PubMedSearch() {
                         </div>
                       )}
 
-                      {/* DOI + Citation Export */}
                       <div style={{ marginTop: 10, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                         {article.doi && (
                           <a className="small muted" href={`https://doi.org/${article.doi}`} target="_blank" rel="noreferrer">

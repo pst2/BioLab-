@@ -9,11 +9,6 @@ from app.core.exceptions import AuthenticationException, ServiceUnavailableExcep
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Validate X-API-Key using timing-safe comparison.
-
-    Development mode is intentionally permissive only when DEBUG=true and no
-    API_KEYS are configured. Production should always configure API_KEYS.
-    """
     if not settings.api_keys_list:
         if settings.DEBUG:
             return

@@ -1,13 +1,3 @@
-"""
-blast_client.py – Multi-provider BLAST client for EBI NCBI BLAST and UniProt BLAST.
-
-Providers:
-  - ebi      : EBI NCBI BLAST REST API (protein + DNA)
-  - uniprot  : UniProt BLAST REST API  (protein only)
-
-Auto-fallback: if 'auto' is requested and EBI submission fails for a protein
-sequence, the client will transparently retry with UniProt BLAST.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -22,16 +12,13 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# ── Provider constants ─────────────────────────────────────────────────────────
 
 EBI_URL = "https://www.ebi.ac.uk/Tools/services/rest/ncbiblast"
 UNIPROT_URL = "https://rest.uniprot.org"
 
-# Unique amino-acid characters that cannot appear in a DNA/RNA sequence
 _PROTEIN_UNIQUE: frozenset[str] = frozenset("EFILPQXZJOB")
 _DNA_CHARS: frozenset[str] = frozenset("ATGCNRYWSMKHBVD")
 
-# Allowed expectation values restricted by EBI NCBI BLAST API
 _ALLOWED_EVALUES: list[tuple[float, str]] = [
     (1e-200, "1e-200"),
     (1e-100, "1e-100"),
@@ -50,7 +37,6 @@ _ALLOWED_EVALUES: list[tuple[float, str]] = [
 
 
 def normalize_exp(exp: float | str | None) -> str:
-    """Map any float or string E-value cutoff to an allowed EBI threshold string."""
     if exp is None:
         return "10"
     if isinstance(exp, str):
@@ -65,12 +51,10 @@ def normalize_exp(exp: float | str | None) -> str:
     else:
         val = float(exp)
 
-    # Snap to closest allowed value
     closest = min(_ALLOWED_EVALUES, key=lambda item: abs(item[0] - val))
     return closest[1]
 
 
-# Default databases per provider × sequence type
 DEFAULT_DATABASES: dict[str, dict[str, str]] = {
     "ebi": {
         "protein": "uniprotkb_swissprot",
@@ -78,37 +62,28 @@ DEFAULT_DATABASES: dict[str, dict[str, str]] = {
     },
     "uniprot": {
         "protein": "uniprotkb",
-        "dna": "em_std_hum",   # EBI handles DNA if requested
+        "dna": "em_std_hum",
     },
 }
 
 
-# ── Tiered timeouts ────────────────────────────────────────────────────────────
-# Submission & results can take much longer than a status poll.
 _TIMEOUT_SUBMIT = httpx.Timeout(timeout=60.0, connect=15.0)
 _TIMEOUT_STATUS = httpx.Timeout(timeout=15.0, connect=10.0)
 _TIMEOUT_RESULTS = httpx.Timeout(timeout=60.0, connect=15.0)
 _TIMEOUT_DEFAULT = httpx.Timeout(timeout=30.0, connect=10.0)
 
-# Connection pool: reuse connections across requests for the same host
 _POOL_LIMITS = httpx.Limits(
     max_connections=10,
     max_keepalive_connections=5,
-    keepalive_expiry=120,  # seconds
+    keepalive_expiry=120,
 )
 
 
 class BlastClient:
-    """Async client for EBI NCBI BLAST and UniProt BLAST.
-
-    Uses a persistent httpx.AsyncClient with connection pooling so that
-    repeated status-polling requests reuse existing TCP connections.
-    """
 
     def __init__(self) -> None:
         self._http: httpx.AsyncClient | None = None
 
-    # ── Internal helpers ───────────────────────────────────────────────────── #
 
     async def _client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
@@ -133,7 +108,6 @@ class BlastClient:
         timeout: httpx.Timeout | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
-        """Execute an HTTP request with retry on transient (5xx/timeout) errors."""
         client = await self._client()
         last_exc: Exception | None = None
         for attempt in range(retries + 1):
@@ -141,7 +115,6 @@ class BlastClient:
                 resp = await client.request(
                     method, url, timeout=timeout, **kwargs
                 )
-                # Retry on server errors (502, 503, 504)
                 if resp.status_code in (502, 503, 504) and attempt < retries:
                     logger.warning(
                         "BLAST %s %s returned %d, retrying (%d/%d)…",
@@ -161,18 +134,15 @@ class BlastClient:
                     await asyncio.sleep(backoff * (attempt + 1))
                     continue
                 raise
-        # Should not reach here, but satisfy type checker
-        raise last_exc or httpx.HTTPError("Max retries exceeded")  # type: ignore[arg-type]
+        raise last_exc or httpx.HTTPError("Max retries exceeded")
 
     async def close(self) -> None:
         if self._http and not self._http.is_closed:
             await self._http.aclose()
             self._http = None
 
-    # ── Sequence helpers ───────────────────────────────────────────────────── #
 
     def strip_header(self, sequence: str) -> str:
-        """Remove FASTA header line(s) and normalise whitespace."""
         seq = sequence.strip()
         if seq.startswith(">"):
             lines = seq.split("\n")
@@ -180,13 +150,10 @@ class BlastClient:
         return seq.upper().replace(" ", "").replace("\r", "").replace("\n", "")
 
     def detect_type(self, sequence: str) -> str:
-        """Return 'protein' or 'dna' by examining the first 200 residues."""
         seq = self.strip_header(sequence)
         sample = set(seq[:200])
-        # Any uniquely-protein amino acid → protein
         if sample & _PROTEIN_UNIQUE:
             return "protein"
-        # ≥ 85 % DNA chars → DNA
         dna_count = sum(1 for c in seq[:200] if c in _DNA_CHARS)
         return "dna" if seq and dna_count / min(len(seq), 200) >= 0.85 else "protein"
 
@@ -196,7 +163,6 @@ class BlastClient:
         seq_hash = hashlib.md5(self.strip_header(sequence).encode()).hexdigest()
         return f"blast:{provider}:{seq_type}:{database}:{seq_hash}"
 
-    # ── EBI BLAST ─────────────────────────────────────────────────────────── #
 
     async def ebi_submit(
         self,
@@ -209,12 +175,10 @@ class BlastClient:
         gapopen: int | None = None,
         gapextend: int | None = None,
     ) -> str:
-        """Submit a job to EBI NCBI BLAST and return the job ID."""
         clean = self.strip_header(sequence)
         program = "blastp" if seq_type == "protein" else "blastn"
         stype = "protein" if seq_type == "protein" else "dna"
 
-        # Map legacy or invalid aliases
         if database in ("emrel", "embl", "em_rel"):
             database = "em_std"
 
@@ -247,7 +211,6 @@ class BlastClient:
         return resp.text.strip()
 
     async def ebi_status(self, job_id: str) -> str:
-        """Poll EBI BLAST job status. Returns the raw status string."""
         resp = await self._retry_request(
             "GET",
             f"{EBI_URL}/status/{job_id}",
@@ -257,7 +220,6 @@ class BlastClient:
         return resp.text.strip()
 
     async def ebi_results(self, job_id: str, query_len: int = 1) -> list[dict[str, Any]]:
-        """Fetch finished EBI BLAST results and normalise into BlastHit dicts."""
         resp = await self._retry_request(
             "GET",
             f"{EBI_URL}/result/{job_id}/json",
@@ -309,7 +271,6 @@ class BlastClient:
             )
         return sorted(results, key=lambda x: x["e_value"])
 
-    # ── UniProt BLAST (Executed via EBI JDispatcher for UniProtKB) ─────────── #
 
     async def uniprot_submit(
         self,
@@ -319,11 +280,6 @@ class BlastClient:
         matrix: str | None = None,
         exp: float | str | None = None,
     ) -> str:
-        """Submit a protein sequence to UniProt BLAST via EBI JDispatcher.
-
-        UniProt delegates programmatic BLAST executions to EBI's ncbiblast service
-        targeting UniProtKB or SwissProt databases.
-        """
         return await self.ebi_submit(
             sequence=sequence,
             seq_type="protein",
@@ -333,13 +289,11 @@ class BlastClient:
         )
 
     async def uniprot_status(self, job_id: str) -> str:
-        """Poll UniProt job status (delegates to EBI status)."""
         return await self.ebi_status(job_id)
 
     async def uniprot_results(
         self, job_id: str, query_len: int = 1
     ) -> list[dict[str, Any]]:
-        """Fetch finished UniProt BLAST results (delegates to EBI results)."""
         hits = await self.ebi_results(job_id, query_len=query_len)
         for h in hits:
             h["source"] = "uniprot"
@@ -348,21 +302,6 @@ class BlastClient:
     def _parse_uniprot_tsv(
         self, tsv_text: str, query_len: int
     ) -> list[dict[str, Any]]:
-        """
-        UniProt BLAST TSV columns (0-indexed):
-          0  Entry       (accession)
-          1  Protein names
-          2  Identity %
-          3  Alignment length
-          4  Mismatches
-          5  Gap openings
-          6  Query start
-          7  Query end
-          8  Subject start
-          9  Subject end
-          10 E-value
-          11 Bit score
-        """
         results: list[dict[str, Any]] = []
         lines = tsv_text.strip().split("\n")
         if len(lines) < 2:
@@ -412,13 +351,10 @@ class BlastClient:
         return sorted(results, key=lambda x: x["e_value"])
 
 
-# ── Module-level singleton ─────────────────────────────────────────────────────
-# Share a single BlastClient (and its httpx connection pool) across all requests.
 _singleton: BlastClient | None = None
 
 
 def get_blast_client() -> BlastClient:
-    """Return the module-level singleton BlastClient instance."""
     global _singleton
     if _singleton is None:
         _singleton = BlastClient()

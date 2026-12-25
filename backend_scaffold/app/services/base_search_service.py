@@ -208,19 +208,11 @@ class BaseSearchService:
         return f"Gene search completed through {provider_name} fallback and saved to local workspace"
 
     def _mock_result(self, keyword: str) -> list[dict[str, Any]] | None:
-        """Return bundled reference data for plain or decorated search keys.
-
-        Extended Bio Search uses cache keys such as:
-        ``type=nucleotide | by=id | q=NM_007294 | organism=Homo sapiens``.
-        The old implementation only checked the whole string, so fallback data
-        for NM_007294/NP_009225 was never found when NCBI failed.
-        """
         lowered = keyword.lower().strip()
         exact = self.mock_data.get(lowered)
         if exact:
             return exact
 
-        # Extract q=... from decorated keys produced by GeneService.
         for part in lowered.split("|"):
             part = part.strip()
             if part.startswith("q="):

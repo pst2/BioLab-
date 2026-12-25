@@ -151,7 +151,6 @@ class GeneService(BaseSearchService):
 
     def _normalize_search_by(self, search_by: str) -> str:
         value = str(search_by or "name").lower().strip()
-        # "accession" is an alias for id-based lookup
         return "id" if value in ("id", "accession") else "name"
 
     def _build_decorated_keyword(
@@ -204,7 +203,6 @@ class GeneService(BaseSearchService):
             )
 
     def _clean_lookup_id(self, raw_id: str) -> str:
-        """Normalize IDs coming from search or BLAST hits (e.g. 'sp|P04637|P53_HUMAN' or 'EMBL:MK570060')."""
         gid = str(raw_id or "").strip()
         if "|" in gid:
             parts = [p.strip() for p in gid.split("|") if p.strip()]
@@ -218,14 +216,12 @@ class GeneService(BaseSearchService):
 
     async def _get_gene_detail_inner(self, gene_id: str, *, refresh: bool = False):
         gene_id = self._clean_lookup_id(gene_id)
-        # 1. Try local DB first, then enrich the cached provider payload when possible.
         local = self.gene_repo.get_by_gene_id(gene_id)
         is_placeholder = False
         is_known_ncbi_gene = False
         if local:
             working = dict(local)
             if refresh:
-                # Force re-enrichment of sequence/coordinates when user explicitly refreshes
                 working.pop("sequence", None)
                 working.pop("fasta", None)
             has_data = bool(working.get("sequence") or working.get("fasta") or working.get("protein"))
@@ -233,7 +229,6 @@ class GeneService(BaseSearchService):
             source = str(working.get("source") or working.get("database") or "").lower()
             is_known_ncbi_gene = data_type == "gene" and source in ("ncbi", "local_reference", "local_db") and str(working.get("gene_id") or gene_id).isdigit()
 
-            # Ensure genomic_accession and start/end are populated for nucleotide/protein records
             if data_type in ("nucleotide", "protein"):
                 if not working.get("genomic_accession") and data_type == "nucleotide":
                     raw_obj = working.get("raw") if isinstance(working.get("raw"), dict) else {}
@@ -260,7 +255,6 @@ class GeneService(BaseSearchService):
                 and not has_data
             )
 
-            # Try to enrich local record (fetches coordinates + sequence for unenriched gene rows too)
             enriched = await self._enrich_detail_record(working)
             has_enriched_data = bool(
                 enriched.get("sequence")
@@ -283,9 +277,7 @@ class GeneService(BaseSearchService):
                     mode="local_first",
                     external_used=bool(enriched.get("sequence") or enriched.get("fasta") or enriched.get("visualization")),
                 )
-            # If local record exists but still lacks coordinates & sequence, continue below.
 
-        # 2. If the detail ID is clearly from a fallback provider, query that provider directly.
         provider_detail = await self._fetch_provider_detail(gene_id)
         if provider_detail:
             provider_detail = await self._ensure_assembly(provider_detail)
@@ -302,9 +294,6 @@ class GeneService(BaseSearchService):
                 external_used=True,
             )
 
-        # 3. Import from NCBI Gene DB. If the ID is a numeric UID that belongs to
-        #    a nucleotide or protein record (not a gene record), gene lookup returns
-        #    None. In that case fall through to step 3b (unless already known to be an NCBI Gene ID).
         external_gene: dict | None = None
         try:
             external_gene = await self.ncbi_client.get_gene_by_id(gene_id)
@@ -341,9 +330,6 @@ class GeneService(BaseSearchService):
         except Exception:
             pass
 
-        # 3b. The UID/accession may belong to a nuccore or protein record rather than
-        #     the gene database. Skip this for numeric IDs already known to be NCBI Gene records
-        #     so a transient NCBI 429 never replaces a Gene record with a random nuccore GI.
         looks_like_accession = (
             not is_known_ncbi_gene
             and (
@@ -379,7 +365,6 @@ class GeneService(BaseSearchService):
                 except Exception:
                     pass
 
-        # 3c. Fallback search resolution if lookup by exact ID failed
         try:
             search_res = await self.search_genes(keyword=gene_id, mode="local_first")
             if search_res and isinstance(search_res.get("data"), list) and len(search_res["data"]) > 0:
@@ -400,7 +385,6 @@ class GeneService(BaseSearchService):
         except Exception:
             pass
 
-        # 4. If an existing local record was found (even without full sequence), return it now
         if local and not is_placeholder:
             resolved_local = await self._ensure_assembly(dict(local))
             enriched = enrich_with_sequence_fields(resolved_local)
@@ -418,7 +402,6 @@ class GeneService(BaseSearchService):
                 external_used=False,
             )
 
-        # 5. Nothing found anywhere — return a minimal placeholder so the UI does not crash.
         placeholder = enrich_with_sequence_fields({
             "id": gene_id,
             "gene_id": gene_id,
@@ -528,7 +511,6 @@ class GeneService(BaseSearchService):
                     det = await self._ensure_assembly(det)
                     return det
                 return enrich_with_sequence_fields(await self._ensure_assembly(dict(record)))
-            # For NCBI nucleotide/protein records or any accession without sequence, try to re-fetch from nuccore/protein.
             acc_cand = (
                 record_id
                 or str(record.get("accession_version") or "")

@@ -1,4 +1,3 @@
-# Python
 __pycache__/
 *.py[cod]
 *.pyo
@@ -8,57 +7,43 @@ __pycache__/
 dist/
 build/
 
-# Virtual environments
 .venv/
 venv/
 env/
 
-# Secrets & environment
 .env
 .env.local
 .env.*.local
 
-# SQLite database
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite3
 
-# Test cache
 .pytest_cache/
 .coverage
 htmlcov/
 
-# Next.js build output & cache
 bio_frontend/.next/
 bio_frontend/out/
 bio_frontend/dist/
 
-# Node dependencies
 bio_frontend/node_modules/
 node_modules/
 
-# TypeScript build info
 *.tsbuildinfo
 
-# IDE
 .vscode/
 .idea/
 
-# macOS
 .DS_Store
 
-# Logs
 *.log
 npm-debug.log*
 yarn-debug.log*
 
-# Alembic auto-generated (optional — keep if you want migration files in repo)
-# alembic/versions/
-
-# Scratch notes & temporary extracts
 extracted_report.txt
 figures_ch4.txt
 i18n_matches.txt
-search_4_4.txt
+search_4_4.txt

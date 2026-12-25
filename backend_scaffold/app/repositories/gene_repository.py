@@ -20,7 +20,6 @@ def _is_valid_accession(value: str | None) -> bool:
 
 
 def extract_accession_version(item: dict[str, Any] | None) -> str | None:
-    """Extract the most specific accession.version available from a normalized or raw record."""
     if not isinstance(item, dict):
         return None
 
@@ -30,7 +29,6 @@ def extract_accession_version(item: dict[str, Any] | None) -> str | None:
 
     raw = item.get("raw")
     if isinstance(raw, dict):
-        # 1. NCBI nuccore / protein ESummary
         raw_acc_ver = str(raw.get("accessionversion") or "").strip()
         if _is_valid_accession(raw_acc_ver):
             return raw_acc_ver
@@ -41,7 +39,6 @@ def extract_accession_version(item: dict[str, Any] | None) -> str | None:
             if match:
                 return match.group(1)
 
-        # 2. NCBI Gene ESummary genomicinfo / locationhist
         for field in ("genomicinfo", "locationhist"):
             entries = raw.get(field)
             if isinstance(entries, list):
@@ -51,13 +48,11 @@ def extract_accession_version(item: dict[str, Any] | None) -> str | None:
                         if _is_valid_accession(chraccver):
                             return chraccver
 
-        # 3. Ensembl lookup payload (id + version)
         ens_id = str(raw.get("id") or "").strip()
         ens_ver = raw.get("version")
         if _is_valid_accession(ens_id) and ens_ver is not None and "." not in ens_id:
             return f"{ens_id}.{ens_ver}"
 
-        # 4. UniProtKB entry payload (primaryAccession + entryAudit.sequenceVersion)
         up_acc = str(raw.get("primaryAccession") or "").strip()
         entry_audit = raw.get("entryAudit") if isinstance(raw.get("entryAudit"), dict) else {}
         seq_ver = entry_audit.get("sequenceVersion")
@@ -66,7 +61,6 @@ def extract_accession_version(item: dict[str, Any] | None) -> str | None:
                 return f"{up_acc}.{seq_ver}"
             return up_acc
 
-        # 5. BV-BRC feature payload
         for bvbrc_key in ("accession", "protein_id", "refseq_locus_tag"):
             bv_val = str(raw.get(bvbrc_key) or "").strip()
             if _is_valid_accession(bv_val):
@@ -159,7 +153,6 @@ class GeneRepository:
         if row is None and data_type == "gene":
             row = query.filter(GeneRecord.symbol == symbol, GeneRecord.organism == organism).first()
 
-        # Disambiguate if (symbol, organism) collides with an existing row under uq_gene_symbol_organism
         existing_collision = query.filter(
             GeneRecord.symbol == symbol,
             GeneRecord.organism == organism,

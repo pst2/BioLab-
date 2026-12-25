@@ -108,7 +108,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
 
   return (
     <section className="space-y-6 animate-fadeIn">
-      {/* Hero Header */}
       <div className="relative overflow-hidden rounded-3xl hero-gradient p-6 md:p-9 text-white shadow-xl border border-white/10">
         <div className="absolute inset-0 hero-mesh" />
         <div className="relative z-10 max-w-3xl">
@@ -123,7 +122,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
             {t("pubmed.desc")}
           </p>
 
-          {/* Search Box */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -160,7 +158,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
             </button>
           </form>
 
-          {/* Quick Query Pills */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-slate-300/80">{t("pubmed.quickExamples")}:</span>
             {SAMPLE_QUERIES.map((sample) => (
@@ -177,7 +174,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
         </div>
       </div>
 
-      {/* Error display */}
       {error && (
         <div className="flex items-center gap-3 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-4 text-sm font-medium text-red-600 dark:text-red-400">
           <AlertCircle className="h-5 w-5 shrink-0" />
@@ -185,10 +181,8 @@ export function PubMedPanel({ t }: { t: Translate }) {
         </div>
       )}
 
-      {/* Results View */}
       {result && !loading && (
         <div className="space-y-6">
-          {/* Summary Stat Cards */}
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <StatBox label={t("pubmed.statArticles")} value={articles.length} icon={FileText} />
             <StatBox label={t("pubmed.statWithAbstract")} value={withAbstracts} icon={BookOpen} />
@@ -196,10 +190,8 @@ export function PubMedPanel({ t }: { t: Translate }) {
             <StatBox label={t("pubmed.statWithDoi")} value={withDoi} icon={Sparkles} />
           </div>
 
-          {/* Charts: Timeline & Top Journals */}
           {articles.length > 0 && (years.length > 1 || journals.length > 1) && (
             <div className="grid gap-6 md:grid-cols-2">
-              {/* Publication Timeline */}
               <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md p-5 shadow-sm">
                 <div className="flex items-center gap-2 mb-4">
                   <Calendar className="h-4 w-4 text-cyan-500" />
@@ -225,7 +217,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                 </div>
               </div>
 
-              {/* Top Journals */}
               <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md p-5 shadow-sm">
                 <div className="flex items-center gap-2 mb-4">
                   <BarChart3 className="h-4 w-4 text-emerald-500" />
@@ -255,7 +246,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
             </div>
           )}
 
-          {/* Articles list */}
           {articles.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 p-12 text-center">
               <BookOpen className="mx-auto h-10 w-10 text-slate-300 dark:text-slate-600" />
@@ -284,12 +274,10 @@ export function PubMedPanel({ t }: { t: Translate }) {
                     <div className="absolute left-0 top-0 h-full w-1 bg-gradient-to-b from-cyan-400 via-sky-500 to-indigo-500 opacity-60 group-hover:opacity-100 transition-opacity" />
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 flex-1">
-                        {/* Title */}
                         <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-snug group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors">
                           {article.title}
                         </h4>
 
-                        {/* Metadata badges */}
                         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
                           <span className="font-mono rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                             PMID: {article.pmid}
@@ -302,7 +290,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                           </span>
                         </div>
 
-                        {/* Authors */}
                         {article.authors?.length > 0 && (
                           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                             {article.authors.slice(0, 5).join(", ")}
@@ -314,7 +301,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                           </p>
                         )}
 
-                        {/* Collapsible Abstract */}
                         {article.abstract && (
                           <div className="mt-3">
                             <button
@@ -342,7 +328,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                           </div>
                         )}
 
-                        {/* MeSH Terms */}
                         {article.mesh_terms && article.mesh_terms.length > 0 && (
                           <div className="mt-3 flex flex-wrap items-center gap-1.5">
                             {article.mesh_terms.slice(0, 6).map((term) => (
@@ -361,7 +346,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                           </div>
                         )}
 
-                        {/* Citation Export Buttons + DOI */}
                         <div className="mt-4 flex flex-wrap items-center gap-2">
                           {article.doi && (
                             <a
@@ -392,7 +376,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
                         </div>
                       </div>
 
-                      {/* View on PubMed link */}
                       <a
                         href={`https://pubmed.ncbi.nlm.nih.gov/${article.pmid}`}
                         target="_blank"
@@ -411,7 +394,6 @@ export function PubMedPanel({ t }: { t: Translate }) {
         </div>
       )}
 
-      {/* Initial Empty State */}
       {!result && !loading && (
         <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 backdrop-blur-md p-12 text-center">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl border border-cyan-500/20 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">

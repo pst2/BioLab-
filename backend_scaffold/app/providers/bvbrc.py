@@ -12,7 +12,6 @@ BVBRC_SEQUENCE_URL = "https://www.bv-brc.org/api/feature_sequence/"
 
 
 class BvBrcProvider(GeneProvider):
-    """Fallback provider for bacterial and viral genome features."""
 
     name = "bvbrc"
 
@@ -33,7 +32,6 @@ class BvBrcProvider(GeneProvider):
             return []
 
         combined_kw = query if not organism else f"{query} {organism.strip()}"
-        # BV-BRC REST API requires RQL syntax (?keyword(...)&limit(...)), NOT ?q=...
         rql_url = f"{BVBRC_FEATURE_URL}?keyword({quote(combined_kw)})&limit({int(limit)})"
         timeout = httpx.Timeout(8.0, connect=2.5)
         async with httpx.AsyncClient(timeout=timeout, headers={"Accept": "application/json"}) as client:
@@ -49,7 +47,6 @@ class BvBrcProvider(GeneProvider):
         return [self._normalize_result(item) for item in items[:limit]]
 
     async def get_detail(self, feature_id: str, existing: dict | None = None) -> GeneResult | None:
-        """Fetch full BV-BRC feature metadata and nucleotide/protein sequence by MD5."""
         fid = str(feature_id or "").strip()
         if not fid:
             return None

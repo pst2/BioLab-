@@ -1,20 +1,10 @@
-"""
-fasta_parser.py — Bioinformatics FASTA parser with:
-  - Multi-FASTA support (multiple records per file)
-  - Full IUPAC degenerate nucleotide handling
-  - Protein sequence analysis (Mw, pI, GRAVY, extinction coefficient)
-  - GC skew with adaptive windowing
-"""
 from __future__ import annotations
 
 from collections import Counter
 from typing import Any
 
-# Threshold above which we skip expensive string-transform outputs
-# (reverse_complement, transcribe) to keep response times fast.
 _LARGE_SEQ_THRESHOLD = 200_000
 
-# Full IUPAC complement table (including degenerate codes)
 _IUPAC_COMPLEMENT = str.maketrans({
     "A": "T", "T": "A", "G": "C", "C": "G", "N": "N",
     "R": "Y", "Y": "R", "S": "S", "W": "W",
@@ -23,10 +13,8 @@ _IUPAC_COMPLEMENT = str.maketrans({
     "-": "-",
 })
 
-# Canonical DNA bases (excludes degenerate chars) for precise GC/AT counting
 _CANONICAL_DNA = frozenset("ATGCN")
 
-# Amino acid property groups
 _AA_GROUPS: dict[str, set[str]] = {
     "nonpolar": set("GALMIVPFW"),
     "polar": set("STYCNQ"),
@@ -37,14 +25,10 @@ _AA_GROUPS: dict[str, set[str]] = {
 
 
 class FastaParser:
-    """Parse single or multi-record FASTA text and produce analysis results."""
 
-    # ── Public API ─────────────────────────────────────────────────────── #
 
     @staticmethod
     def parse(fasta_text: str) -> dict:
-        """Parse FASTA text. Returns a dict for single record or a list of
-        dicts when the input contains multiple '>' headers (Multi-FASTA)."""
         records = FastaParser._split_records(fasta_text)
         if not records:
             return FastaParser._empty_result()
@@ -58,7 +42,6 @@ class FastaParser:
 
     @staticmethod
     def parse_multi(fasta_text: str) -> list[dict]:
-        """Always return a list of parsed records (even for a single record)."""
         records = FastaParser._split_records(fasta_text)
         if not records:
             return [FastaParser._empty_result()]
@@ -68,22 +51,17 @@ class FastaParser:
     def is_dna_sequence(sequence: str) -> bool:
         if not sequence:
             return False
-        # Allow full IUPAC DNA/RNA alphabet + gap
         return set(sequence).issubset(set("ATGCNURYSWKMBDHV-"))
 
     @staticmethod
     def is_protein_sequence(sequence: str) -> bool:
-        """Heuristic: if the sequence contains amino-acid-only characters
-        (E, F, I, L, P, Q, etc.) it is almost certainly a protein."""
         if not sequence:
             return False
         upper = sequence.upper().replace("-", "")
-        # Characters unique to protein (cannot appear in DNA/RNA)
         protein_unique = set("EFILPQXZJOB")
         sample = set(upper[:500])
         return bool(sample & protein_unique)
 
-    # ── Backward-compatible single-record helpers ──────────────────────── #
 
     @staticmethod
     def analyze_dna(sequence: str) -> dict:
@@ -107,11 +85,9 @@ class FastaParser:
     def calculate_gc_skew(sequence: str, window_size: int = 1000) -> list[dict]:
         return FastaParser._gc_skew_adaptive(sequence, len(sequence))
 
-    # ── Internal: record splitting ─────────────────────────────────────── #
 
     @staticmethod
     def _split_records(fasta_text: str) -> list[tuple[str, str]]:
-        """Split FASTA text into (header, sequence) tuples."""
         lines = [line.strip() for line in fasta_text.splitlines() if line.strip()]
         if not lines:
             return []
@@ -122,7 +98,6 @@ class FastaParser:
 
         for line in lines:
             if line.startswith(">"):
-                # Save previous record if any
                 if current_header or current_seq_parts:
                     records.append((current_header, "".join(current_seq_parts).upper().replace(" ", "")))
                 current_header = line
@@ -130,7 +105,6 @@ class FastaParser:
             else:
                 current_seq_parts.append(line)
 
-        # Save last record
         if current_header or current_seq_parts:
             records.append((current_header, "".join(current_seq_parts).upper().replace(" ", "")))
 
@@ -191,11 +165,9 @@ class FastaParser:
             "visualization": None,
         }
 
-    # ── DNA Analysis ───────────────────────────────────────────────────── #
 
     @staticmethod
     def _analyze_dna_fast(sequence: str, counts: Counter, length: int) -> dict:
-        """Core analysis using a pre-computed Counter (avoids redundant passes)."""
         gc_count = counts.get("G", 0) + counts.get("C", 0)
         at_count = counts.get("A", 0) + counts.get("T", 0)
 
@@ -211,7 +183,6 @@ class FastaParser:
                 for base in ["R", "Y", "S", "W", "K", "M", "B", "D", "H", "V"]
                 if counts.get(base, 0) > 0
             },
-            # Skip heavy string transforms for very large sequences
             "reverse_complement": (
                 sequence.translate(_IUPAC_COMPLEMENT)[::-1]
                 if not is_large
@@ -226,7 +197,6 @@ class FastaParser:
 
     @staticmethod
     def _build_viz_fast(sequence: str, counts: Counter, length: int) -> dict:
-        """Visualization data using a pre-computed Counter."""
         bases = ["A", "T", "G", "C", "N"]
         base_composition = [
             {
@@ -243,7 +213,6 @@ class FastaParser:
 
     @staticmethod
     def _gc_skew_adaptive(sequence: str, length: int) -> list[dict]:
-        """GC skew with adaptive window size to keep result count manageable."""
         if length > 500_000:
             window_size = 10_000
         elif length > 100_000:
@@ -270,15 +239,9 @@ class FastaParser:
             )
         return result
 
-    # ── Protein Analysis ───────────────────────────────────────────────── #
 
     @staticmethod
     def _analyze_protein(sequence: str) -> dict[str, Any]:
-        """Compute biochemical properties of a protein sequence.
-
-        Uses biopython's ProtParam when available, falls back to manual
-        calculations when biopython is not installed.
-        """
         clean = sequence.upper().replace("-", "").replace("*", "").replace("X", "")
         length = len(clean)
         if length == 0:
@@ -293,10 +256,8 @@ class FastaParser:
                 "amino_acid_groups": {},
             }
 
-        # Count amino acids
         counts = Counter(clean)
 
-        # Amino acid group classification
         groups: dict[str, dict[str, Any]] = {}
         for group_name, members in _AA_GROUPS.items():
             group_count = sum(counts.get(aa, 0) for aa in members)
@@ -314,11 +275,10 @@ class FastaParser:
             gravy = round(analysis.gravy(), 4)
             ext_reduced, ext_oxidized = analysis.molar_extinction_coefficient()
         except Exception:
-            # Manual fallback: approximate molecular weight from average residue mass
-            avg_residue_mass = 128.16  # Average amino acid residue mass (Da)
+            avg_residue_mass = 128.16
             water_mass = 18.015
             mw = round(length * avg_residue_mass - (length - 1) * water_mass, 2)
-            pi = 0.0  # Cannot reliably compute without pK tables
+            pi = 0.0
             gravy = 0.0
             ext_reduced = 0
             ext_oxidized = 0
@@ -336,12 +296,10 @@ class FastaParser:
 
     @staticmethod
     def _build_protein_viz(sequence: str) -> dict[str, Any]:
-        """Visualization data for protein sequences."""
         clean = sequence.upper().replace("-", "").replace("*", "")
         length = len(clean)
         counts = Counter(clean)
 
-        # Top 20 most frequent amino acids
         aa_composition = [
             {
                 "residue": aa,
@@ -351,7 +309,6 @@ class FastaParser:
             for aa, count in counts.most_common(20)
         ]
 
-        # Property distribution
         property_dist = []
         for group_name, members in _AA_GROUPS.items():
             group_count = sum(counts.get(aa, 0) for aa in members)

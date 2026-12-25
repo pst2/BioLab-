@@ -1,12 +1,6 @@
-"""
-mock_blast.py - Bundled BLAST reference results for offline and emergency fallback.
-
-Follows the design of mock_genes.py and mock_pubmed.py.
-"""
 from typing import Any
 
 MOCK_BLAST_RESULTS: dict[str, list[dict[str, Any]]] = {
-    # Human KRAS protein (SwissProt P01116)
     "kras_protein": [
         {
             "accession": "P01116",
@@ -63,7 +57,6 @@ MOCK_BLAST_RESULTS: dict[str, list[dict[str, Any]]] = {
             "source": "local_mock",
         },
     ],
-    # Human KRAS DNA
     "kras_dna": [
         {
             "accession": "NM_004985.5",
@@ -106,18 +99,15 @@ MOCK_BLAST_RESULTS: dict[str, list[dict[str, Any]]] = {
 
 
 def get_mock_blast_hits(sequence: str, seq_type: str = "protein") -> list[dict[str, Any]] | None:
-    """Check if sequence matches any bundled mock results."""
     clean = sequence.strip().upper().replace(" ", "").replace("\r", "").replace("\n", "")
     if clean.startswith(">"):
         lines = clean.split("\n")
         clean = "".join(lines[1:])
 
-    # Match KRAS protein or substring
     if seq_type == "protein" or ("MTEYK" in clean and "TKCIM" in clean):
         if "MTEYKLVVVGAGGVGKSALTIQL" in clean:
             return list(MOCK_BLAST_RESULTS["kras_protein"])
 
-    # Match KRAS DNA or substring
     if seq_type == "dna" or ("ATGACTGAAT" in clean and "TAAATAAT" in clean):
         if "ATGACTGAATATAAACTTGTGGTAGTTGGAGC" in clean:
             return list(MOCK_BLAST_RESULTS["kras_dna"])

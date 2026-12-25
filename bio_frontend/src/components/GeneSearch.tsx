@@ -54,7 +54,6 @@ function rememberGene(gene: GeneResult) {
       })
     );
   } catch {
-    // Browser storage can be unavailable in private mode; navigation should still work.
   }
 }
 

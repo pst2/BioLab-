@@ -82,7 +82,6 @@ export function GeneSearchPanel(props: {
 
   return (
     <section className="space-y-5 animate-fadeIn">
-      {/* Search bar */}
       <div className="relative overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-sm">
         <div className="h-1 w-full bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-500" />
         <div className="px-6 pt-6 pb-5">
@@ -126,7 +125,6 @@ export function GeneSearchPanel(props: {
           </form>
         </div>
 
-        {/* Filters panel */}
         {showFilters && (
           <div className="border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-800/40 px-6 py-5 animate-fadeIn">
             <div className="grid gap-4 md:grid-cols-3">
@@ -215,7 +213,6 @@ export function GeneSearchPanel(props: {
       {error && <Notice tone="red" title={t("search.failed")} message={error} />}
       {message && !error && <Notice tone="cyan" title={t("search.backendResponse")} message={message} />}
 
-      {/* Results */}
       <div className="space-y-3.5 stagger-children">
         {loading && Array.from({ length: 3 }).map((_, i) => <SkeletonCard key={i} />)}
         {!loading && genes.length === 0 && !error && (

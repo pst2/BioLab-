@@ -160,7 +160,6 @@ export function SequenceAnalysisPanel({
     }
   }, [initialSubTab]);
 
-  // Pre-seed all BLAST hits into sessionStorage whenever hits update
   useEffect(() => {
     if (blast.hits && blast.hits.length > 0) {
       blast.hits.forEach((h) => seedBlastHitToCache(h, blast.seq));
@@ -171,7 +170,6 @@ export function SequenceAnalysisPanel({
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      {/* Sub-tab navigation */}
       <div className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-900/80 p-1.5 shadow-2xs backdrop-blur-md">
         <button
           onClick={() => setSeqSubTab("analyze")}
@@ -263,7 +261,6 @@ export function SequenceAnalysisPanel({
           </div>
         </section>
       ) : (
-        /* BLAST similarity search tab with full Loading, Empty, and Error UI states */
         <section className="space-y-6">
           <form
             onSubmit={blast.submitJob}
@@ -325,7 +322,6 @@ export function SequenceAnalysisPanel({
               </label>
             </div>
 
-            {/* Advanced BLAST Parameters Collapsible */}
             <div className="mt-3.5">
               <button
                 type="button"
@@ -438,7 +434,6 @@ export function SequenceAnalysisPanel({
             </div>
           </form>
 
-          {/* BLAST SEARCH HISTORY ACCORDION */}
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
             <button
               type="button"
@@ -539,7 +534,6 @@ export function SequenceAnalysisPanel({
             )}
           </div>
 
-          {/* 1. BLAST LOADING STATE */}
           {blast.loading && (
             <div className="rounded-xl border border-cyan-200 dark:border-cyan-900/50 bg-cyan-50/40 dark:bg-cyan-950/20 p-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -579,7 +573,6 @@ export function SequenceAnalysisPanel({
                 </div>
               </div>
 
-              {/* Progress bar animation */}
               <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-cyan-100 dark:bg-cyan-950">
                 <div className="h-full bg-cyan-500 rounded-full animate-pulse w-3/4 transition-all duration-500" />
               </div>
@@ -599,7 +592,6 @@ export function SequenceAnalysisPanel({
             </div>
           )}
 
-          {/* 2. BLAST ERROR STATE */}
           {blast.error && !blast.loading && (
             <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/40 p-6 shadow-sm">
               <div className="flex items-start gap-3">
@@ -618,7 +610,6 @@ export function SequenceAnalysisPanel({
             </div>
           )}
 
-          {/* 3. BLAST EMPTY STATE (Finished but 0 hits) */}
           {!blast.loading && !blast.error && blast.status === "FINISHED" && blast.hits.length === 0 && (
             <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
               <div className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-slate-100 dark:bg-slate-800">
@@ -633,7 +624,6 @@ export function SequenceAnalysisPanel({
             </div>
           )}
 
-          {/* 4. BLAST RESULTS LIST */}
           {!blast.loading && blast.hits.length > 0 && (
             <div className="space-y-4">
               {blast.isSynthetic && (
@@ -704,7 +694,6 @@ export function SequenceAnalysisPanel({
                       </div>
                     </div>
 
-                    {/* Expand Alignment Toggle */}
                     <div className="mt-3.5 flex items-center justify-between border-t border-slate-100 dark:border-slate-800/80 pt-3">
                       <div className="flex items-center gap-3 text-[11px] text-slate-400">
                         {hit.bit_score !== undefined && hit.bit_score > 0 && (
@@ -727,7 +716,6 @@ export function SequenceAnalysisPanel({
                       </button>
                     </div>
 
-                    {/* Alignment Viewer Drawer */}
                     {expandedHit === `${hit.accession}-${idx}` && (
                       <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-200 overflow-x-auto custom-scrollbar animate-fadeIn shadow-inner">
                         <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800 text-[10px] text-slate-400">

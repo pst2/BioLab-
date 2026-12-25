@@ -7,16 +7,13 @@ services:
       - "8000:8000"
     environment:
       DEBUG: "false"
-      # ⚠️  Đổi thành key ngẫu nhiên trước khi share!
       API_KEYS: "dev-key-1"
       RATE_LIMIT_ENABLED: "true"
       NCBI_TIMEOUT: "8"
       NCBI_RETRY_COUNT: "1"
-      # Cho phép frontend container gọi backend
       ALLOWED_ORIGINS: "http://localhost:3000"
       DATABASE_URL: "sqlite:////data/bio_backend.db"
     volumes:
-      # Mount thư mục ngoài để SQLite database không mất khi redeploy
       - biolab_data:/data
     restart: unless-stopped
     healthcheck:

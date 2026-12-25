@@ -33,7 +33,6 @@ async def system_stats(request: Request, db: Session = Depends(get_db)) -> ApiRe
     return await service.get_system_stats()
 
 
-
 @router.get("/workspace/overview", response_model=ApiResponse, dependencies=[RequireApiKey])
 @limiter.limit(settings.RATE_LIMIT_SYSTEM)
 async def workspace_overview(

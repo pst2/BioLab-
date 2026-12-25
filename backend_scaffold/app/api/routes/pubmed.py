@@ -36,7 +36,6 @@ async def export_pubmed_citation(
     doi: str = Query(default="", description="DOI"),
     abstract: str = Query(default="", description="Article abstract"),
 ):
-    """Export PubMed citation as BibTeX or RIS file."""
     from app.api.routes.export import export_bibtex, export_ris
     if format == "ris":
         return export_ris(pmid=pmid, title=title, authors=authors, journal=journal, year=year, doi=doi, abstract=abstract)

@@ -21,7 +21,6 @@ export function useSystemStats() {
       if (isMounted.current && response.success && response.data) {
         setStats(response.data);
         setError(null);
-        // Trigger subtle flash dot for 2 seconds
         setRefreshed(true);
         setTimeout(() => {
           if (isMounted.current) setRefreshed(false);

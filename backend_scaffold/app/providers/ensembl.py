@@ -28,7 +28,6 @@ SPECIES_ALIASES = {
 
 
 class EnsemblProvider(GeneProvider):
-    """Fallback provider for human and animal genes."""
 
     name = "ensembl"
 
@@ -63,7 +62,6 @@ class EnsemblProvider(GeneProvider):
                 data = response.json()
                 return [self._normalize_result(data, species, fallback_symbol=symbol)]
 
-            # Ensembl returns 400 (or 404) when the queried symbol is a synonym/alias (e.g. "hsp70" -> HSPA1A/HSPA1B)
             if response.status_code in {400, 404}:
                 xref_resp = await client.get(
                     f"{ENSEMBL_REST_URL}/xrefs/symbol/{species}/{symbol}",
@@ -93,7 +91,6 @@ class EnsemblProvider(GeneProvider):
         return [detail] if detail else []
 
     async def get_detail(self, ensembl_id: str, organism: str | None = None) -> GeneResult | None:
-        """Return an enriched Ensembl gene record with sequence, FASTA and visualization data."""
         ensembl_id = str(ensembl_id or "").strip()
         if not ensembl_id:
             return None

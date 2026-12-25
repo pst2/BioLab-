@@ -85,7 +85,6 @@ export default function BioLabDashboard() {
 
   return (
     <div className="relative min-h-screen bg-[var(--background)] text-[var(--foreground)] antialiased transition-colors duration-200 overflow-x-hidden">
-      {/* Ambient decorative background orbs */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/[0.06] dark:bg-cyan-500/[0.09] blur-[100px]" />
         <div className="absolute top-1/3 -right-32 h-96 w-96 rounded-full bg-indigo-500/[0.06] dark:bg-indigo-500/[0.09] blur-[100px]" />

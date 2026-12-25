@@ -2,13 +2,8 @@ from app.core.exceptions import ValidationError
 
 MAX_SEQUENCE_LENGTH = 5_000_000
 
-# Full IUPAC nucleotide alphabet (DNA + RNA + degenerate codes + gap)
-# R=A/G, Y=C/T, S=G/C, W=A/T, K=G/T, M=A/C, B=C/G/T, D=A/G/T, H=A/C/T, V=A/C/G
 VALID_DNA_BASES = set("ATGCNURYSWKMBDHVatgcnuryswkmbdhv-")
 
-# Standard IUPAC amino acid single-letter codes including:
-# U=Selenocysteine, O=Pyrrolysine, X=unknown/any, B=Asx (Asp/Asn), Z=Glx (Glu/Gln),
-# J=Leu/Ile, *=stop/termination, -=gap
 VALID_PROTEIN_AMINO_ACIDS = set("ACDEFGHIKLMNPQRSTVWYUBZXOJacdefghiklmnpqrstvwyubzxoj*-")
 
 

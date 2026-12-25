@@ -64,8 +64,6 @@ async def test_gene_search_raises_503_without_cache_or_mock(db_session, monkeypa
         await service.search_genes("definitely-not-in-mock")
 
 
-
-
 @pytest.mark.asyncio
 async def test_gene_search_uses_provider_fallback_when_ncbi_down(db_session, monkeypatch):
     service = GeneService(db_session)

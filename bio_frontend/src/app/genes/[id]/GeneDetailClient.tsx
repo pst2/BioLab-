@@ -276,8 +276,6 @@ function normalizeGene(id: string, gene: Partial<GeneDetail>): GeneDetail {
     assembly: resolvedAssembly,
     genome_assembly: resolvedAssembly,
     accession_version: accessionVersion,
-    // genomic_accession may live at top-level (freshly fetched) or inside
-    // visualization.location (older records enriched by build_gene_visualization)
     genomic_accession: genomicAccession,
     aliases: Array.isArray(gene.aliases) ? gene.aliases : [],
     sequence: gene.sequence,
@@ -617,7 +615,6 @@ export default function GeneDetailClient({ id }: { id: string }) {
 
   return (
     <main className="relative min-h-screen bg-[var(--background)] text-[var(--foreground)] antialiased transition-colors duration-200 dna-pattern overflow-x-hidden">
-      {/* Ambient background glow orbs */}
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/[0.06] dark:bg-cyan-500/[0.09] blur-[100px]" />
         <div className="absolute top-1/3 -right-32 h-96 w-96 rounded-full bg-indigo-500/[0.06] dark:bg-indigo-500/[0.09] blur-[100px]" />
@@ -718,7 +715,6 @@ export default function GeneDetailClient({ id }: { id: string }) {
 
               return (
                 <div className="grid grid-cols-12 gap-6">
-                  {/* Nucleotide Visualizations — show for gene and nucleotide records */}
                   {recordKind !== "protein" && (
                     <>
                       <div className="col-span-12 lg:col-span-4"><GcDonut gene={gene} /></div>
@@ -730,7 +726,6 @@ export default function GeneDetailClient({ id }: { id: string }) {
                     </>
                   )}
 
-                  {/* Protein Visualizations — render only when protein data actually exists */}
                   {(recordKind === "protein" || hasProteinData) && (
                     <>
                       <div className="col-span-12 lg:col-span-8"><AminoAcidCompositionPanel gene={gene} /></div>
@@ -772,7 +767,6 @@ function GeneHero({ gene, geneId, external, loading, usingBrowserCache }: { gene
     <section className="relative overflow-hidden rounded-3xl hero-gradient shadow-xl border border-white/10 animate-fadeIn">
       <div className="absolute inset-0 hero-mesh" />
       <div className="relative z-10 flex flex-col gap-6 p-6 md:flex-row md:items-start md:justify-between md:p-9">
-        {/* Left: name + description */}
         <div className="min-w-0 flex-1">
           <div className="mb-3.5 flex flex-wrap items-center gap-2">
             {usingBrowserCache
@@ -801,9 +795,7 @@ function GeneHero({ gene, geneId, external, loading, usingBrowserCache }: { gene
             {gene.description || gene.summary || t("detail.descriptionUnavailable")}
           </p>
 
-          {/* Action buttons */}
           <div className="mt-6 flex flex-wrap gap-2.5">
-            {/* Real Research Export Dropdown */}
             <div className="relative">
               <button
                 type="button"
@@ -880,7 +872,6 @@ function GeneHero({ gene, geneId, external, loading, usingBrowserCache }: { gene
           </div>
         </div>
 
-        {/* Right: Gene overview glass panel */}
         <div className="shrink-0 rounded-2xl p-5 md:w-64 backdrop-blur-md" style={{ background: "rgba(15, 23, 42, 0.45)", border: "1px solid rgba(255,255,255,0.12)" }}>
           <p className="mb-3.5 text-[10px] font-bold uppercase tracking-[0.12em] text-cyan-300">{t("detail.geneOverview")}</p>
           <div className="space-y-3">
@@ -1043,7 +1034,6 @@ function AminoAcidCompositionPanel({ gene }: { gene: GeneDetail }) {
 
   const displayed = showAll ? allAminoAcids : allAminoAcids.slice(0, 10);
 
-  // Group by property for distribution donut
   const distribution = useMemo(() => {
     const groups: Record<string, { label: string; count: number; color: string; hoverColor: string }> = {
       Basic: { label: t("detail.aaPropertyBasic"), count: 0, color: "#10b981", hoverColor: "#34d399" },
@@ -1063,10 +1053,9 @@ function AminoAcidCompositionPanel({ gene }: { gene: GeneDetail }) {
     }));
   }, [allAminoAcids, total, t]);
 
-  // Calculate SVG arc strokes for Donut
   const donutArcs = useMemo(() => {
     let accumulated = 0;
-    const circumference = 2 * Math.PI * 38; // r=38 -> ~238.76
+    const circumference = 2 * Math.PI * 38;
     return distribution.map((item) => {
       const strokeDasharray = `${(item.percent / 100) * circumference} ${circumference}`;
       const strokeDashoffset = -((accumulated / 100) * circumference);
@@ -1091,7 +1080,6 @@ function AminoAcidCompositionPanel({ gene }: { gene: GeneDetail }) {
 
       {allAminoAcids.length ? (
         <div className="space-y-6">
-          {/* Donut Distribution Overview */}
           <div className="flex flex-col items-center justify-center gap-4 rounded-xl border border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-800/40 p-4 sm:flex-row sm:justify-around">
             <div className="relative flex items-center justify-center">
               <svg className="h-28 w-28 -rotate-90 transform" viewBox="0 0 100 100">
@@ -1130,7 +1118,6 @@ function AminoAcidCompositionPanel({ gene }: { gene: GeneDetail }) {
             </div>
           </div>
 
-          {/* Bar Rows */}
           <div className="space-y-3">
             {displayed.map((item, idx) => {
               const prop = getAminoAcidProperty(item.code);
@@ -1398,7 +1385,6 @@ function baseName(base: "A" | "T" | "G" | "C") {
   return { A: "Adenine", T: "Thymine", G: "Guanine", C: "Cytosine" }[base];
 }
 
-/** Split a raw FASTA string into lines of `chunkSize` characters, skipping header lines */
 function chunkSequenceLines(raw: string, chunkSize = 60): Array<{ pos: number; seq: string }> {
   const clean = raw
     .split(/\r?\n/)
@@ -1414,7 +1400,6 @@ function chunkSequenceLines(raw: string, chunkSize = 60): Array<{ pos: number; s
   return chunks;
 }
 
-/** Colour-code a sequence string by base type */
 function colorizeSequence(seq: string, kind: "nucleotide" | "protein" | "gene"): React.ReactNode {
   if (kind === "nucleotide" || kind === "gene") {
     return seq.split("").map((ch, i) => {
@@ -1428,7 +1413,6 @@ function colorizeSequence(seq: string, kind: "nucleotide" | "protein" | "gene"):
     });
   }
   if (kind === "protein") {
-    // Group amino acids by chemical property
     const nonpolar = new Set(["G","A","V","L","I","P","F","M","W"]);
     const polar    = new Set(["S","T","C","Y","N","Q"]);
     const positive = new Set(["K","R","H"]);
@@ -1459,13 +1443,12 @@ function SequencePanel({ gene, kind, wrapSequence, setWrapSequence, copied, onCo
     : gene.chromosome ? `Chr ${gene.chromosome}: ${formatNumber(gene.start)}-${formatNumber(gene.end)}` : gene.source || "BioLab AI";
   const fastaHeader = `>${gene.symbol || gene.gene_id || "GENE"} | ${gene.organism || t("detail.unknownOrganism")} | ${locationLabel}`;
   const rawDisplay = rawFasta || (rawSequence ? `${fastaHeader}\n${rawSequence}` : "");
-  const chunks = chunkSequenceLines(rawDisplay, 60).slice(0, 200); // cap at 12,000 chars
+  const chunks = chunkSequenceLines(rawDisplay, 60).slice(0, 200);
   const totalShown = chunks.reduce((s, c) => s + c.seq.length, 0);
   const totalLen = sequenceLength(gene);
 
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 shadow-sm">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 px-5 py-3.5">
         <div className="flex items-center gap-2">
           <FileText className="h-4 w-4 text-slate-400 dark:text-slate-500" />
@@ -1494,14 +1477,11 @@ function SequencePanel({ gene, kind, wrapSequence, setWrapSequence, copied, onCo
         </div>
       </div>
 
-      {/* Viewer body */}
       {rawDisplay ? (
         <div className={`fasta-viewer ${wrapSequence ? "whitespace-pre-wrap" : ""}`}>
-          {/* FASTA header line */}
           {rawDisplay.startsWith(">") && (
             <div className="fasta-header-line">{rawDisplay.split("\n")[0]}</div>
           )}
-          {/* Sequence rows */}
           {chunks.map(({ pos, seq }) => (
             <div key={pos} className="fasta-row">
               <span className="fasta-lineno">{pos}</span>
@@ -1527,7 +1507,6 @@ function SequencePanel({ gene, kind, wrapSequence, setWrapSequence, copied, onCo
         </div>
       )}
 
-      {/* Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 px-5 py-2.5 text-xs text-slate-400 dark:text-slate-500">
         <div className="flex items-center gap-4">
           {chunks.length > 0 && totalLen > 0 && (

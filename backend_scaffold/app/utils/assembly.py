@@ -197,7 +197,6 @@ def extract_assembly_from_ncbi_gene_item(
     *,
     genomic_accession: str | None = None,
 ) -> str | None:
-    """Extract assembly from an NCBI Gene ESummary item (via locationhist or organism)."""
     loc_hist = item.get("locationhist")
     if isinstance(loc_hist, list) and loc_hist:
         if genomic_accession:
@@ -219,7 +218,6 @@ def extract_assembly_from_ncbi_gene_item(
 
 
 def extract_assembly_from_ncbi_bio_item(item: dict[str, Any]) -> str | None:
-    """Extract assembly from an NCBI nuccore/protein ESummary item."""
     title = str(item.get("title") or "")
     if title:
         match = _TITLE_ASSEMBLY_RE.search(title)
@@ -239,7 +237,6 @@ def extract_assembly_from_ncbi_bio_item(item: dict[str, Any]) -> str | None:
 
 
 def extract_genome_assembly(item: dict[str, Any] | None) -> str | None:
-    """Extract the best genome assembly label from a normalized or raw record."""
     if not isinstance(item, dict):
         return None
 

@@ -51,8 +51,6 @@ async def fetch_genbank_sequence(
     return await service.fetch_genbank(payload)
 
 
-# ── BLAST Similarity Search ────────────────────────────────────────────────────
-
 @router.post("/search/submit", response_model=ApiResponse)
 @limiter.limit("30/minute")
 async def submit_sequence_search(
@@ -60,11 +58,6 @@ async def submit_sequence_search(
     payload: SequenceSearchRequest,
     db: Session = Depends(get_db),
 ) -> ApiResponse:
-    """Submit a BLAST similarity search job.
-
-    Supports multi-provider (EBI NCBI BLAST + UniProt BLAST) with auto-fallback.
-    Returns a job_id for polling via /search/status/{job_id}.
-    """
     service = SequenceService(db=db)
     return await service.submit_similarity_search(payload)
 
@@ -76,16 +69,9 @@ async def check_sequence_search_status(
     job_id: str,
     db: Session = Depends(get_db),
 ) -> ApiResponse:
-    """Poll the status of a submitted BLAST job.
-
-    Returns status RUNNING/PENDING while the job is in progress,
-    and FINISHED with hits[] when complete.
-    """
     service = SequenceService(db=db)
     return await service.check_similarity_search_status(job_id)
 
-
-# ── IGV.js Raw FASTA Endpoint ──────────────────────────────────────────────────
 
 @router.get("/igv/fasta")
 @limiter.limit("30/minute")
@@ -96,14 +82,6 @@ async def igv_fasta(
     end: int | None = Query(default=None, ge=1, description="1-based end coordinate (inclusive)"),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Raw FASTA endpoint for IGV.js.
-
-    Returns bare text/plain — NOT wrapped in ApiResponse.
-    IGV.js requires raw FASTA with Content-Type: text/plain.
-
-    Supports optional region slicing (start/end). If omitted the full record
-    is returned — avoid omitting them for chromosome-scale accessions (NC_*).
-    """
     service = SequenceService(db=db)
     try:
         fasta_text = await service.fetch_raw_fasta_for_igv(
@@ -137,7 +115,6 @@ async def igv_fasta(
         content=fasta_text,
         media_type="text/plain",
         headers={
-            # Allow IGV.js running on the Next.js dev origin to load this directly
             "Access-Control-Allow-Origin": "*",
             "Cache-Control": "public, max-age=300",
         },
